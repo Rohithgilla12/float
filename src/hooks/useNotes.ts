@@ -1,239 +1,162 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Note } from '../types/note';
-import {
-  getStoredSettings,
-  initStorageDirectory,
-  saveNoteMarkdownToDisk,
-  deleteNoteMarkdownFromDisk,
-} from '../utils/storage';
+import { readLegacy } from '../sync/legacy';
+import { Library, LibraryEvent, LibraryNote, SESSION_KEY } from '../sync/library';
+import { titleOf } from '../sync/names';
+import { tauriDisk } from '../sync/tauriDisk';
+import { webDisk } from '../sync/webDisk';
+import { WELCOME_NOTES } from '../sync/welcome';
+import { initStorageDirectory, isTauri, saveStoredSettings } from '../utils/storage';
 
-const STORAGE_KEY = 'float_notes_data_v2';
-const LEGACY_STORAGE_KEY = 'float_notes_data_v1';
-const ACTIVE_NOTE_KEY = 'float_notes_active_id';
+export type { LibraryEvent, LibraryNote };
 
-function cleanLegacyContent(content: string): string {
-  return content
-    .replace(/#\s*FloatNotes/gi, '# Float')
-    .replace(/Instant floating desktop scratchpad inspired by Raycast\.?/gi, 'Instant floating desktop scratchpad for macOS.')
-    .replace(/Install emilkowalski skills & impeccable/gi, 'Ultra-fast keyboard navigation (⌘N, ⌘W, ⌘,)')
-    .replace(/Full Light Mode \(Catppuccin Latte & Raycast Paper\)/gi, 'Full Light & Dark Modes (Obsidian, Sonoma, Catppuccin)')
-    .replace(/Raycast Paper/gi, 'Editorial Paper')
-    .replace(/inspired by Raycast/gi, 'built for macOS');
+const SYNC_INTERVAL_MS = 2000;
+
+const BLANK_NOTE: Note = { id: '', title: '', content: '', createdAt: 0, updatedAt: 0 };
+
+let library: Library | null = null;
+
+function getLibrary(): Library {
+  library ??= new Library({
+    openDisk: dir => (isTauri ? tauriDisk(dir) : webDisk()),
+    storage: localStorage,
+    welcome: WELCOME_NOTES,
+    legacy: () => readLegacy(localStorage),
+  });
+  return library;
 }
 
-const INITIAL_NOTES: Note[] = [
-  {
-    id: 'note-1',
-    title: 'Scratchpad',
-    content: `# Float
-A scratchpad that stays on top of whatever you're doing.
+/**
+ * What to draw until the folder has been read. On a first run that is the welcome notes, which are
+ * exactly what the load is about to create, so the landing page prerender and the first paint show
+ * a real note. Otherwise it is nothing: old notes kept in localStorage may be stale by now.
+ */
+function previewNotes(): Note[] {
+  try {
+    if (localStorage.getItem(SESSION_KEY) || readLegacy(localStorage)) return [];
+  } catch {
+    return [];
+  }
+  return WELCOME_NOTES.map((content, index) => ({
+    id: `preview-${index}`,
+    title: titleOf(content, ''),
+    content,
+    createdAt: 0,
+    updatedAt: 0,
+  }));
+}
 
-- [x] Full Light & Dark Modes (Obsidian, Sonoma, Catppuccin)
-- [x] Global Hotkey ⌥Space
-- [x] Multi-tab switching & disk sync
-- [ ] Try pressing \`/\` on any line for slash commands
+async function isWindowVisible(): Promise<boolean> {
+  if (document.visibilityState !== 'visible') return false;
+  if (!isTauri) return true;
+  try {
+    // A hidden Tauri window can still report its document as visible, so ask the window itself.
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    return await getCurrentWindow().isVisible();
+  } catch {
+    return true;
+  }
+}
 
-\`\`\`rust
-// Fast floating window
-window.set_always_on_top(true)?;
-\`\`\`
-`,
-    createdAt: Date.now() - 3600000,
-    updatedAt: Date.now(),
-  },
-  {
-    id: 'note-2',
-    title: 'Today',
-    content: `# Today
+export function useNotes(onSyncEvent?: (event: LibraryEvent) => void) {
+  const lib = getLibrary();
+  const snapshot = useSyncExternalStore(lib.subscribe, lib.getSnapshot, lib.getSnapshot);
 
-- [ ] Review PRs on GitHub
-- [ ] Check keyboard shortcuts in Settings (⌘,)
-- [ ] Test local markdown file saving in Documents/Float
-- [ ] Press ⌘K to see everything Float can do
-`,
-    createdAt: Date.now() - 7200000,
-    updatedAt: Date.now() - 1800000,
-  },
-  {
-    id: 'note-3',
-    title: 'Shortcuts',
-    content: `# Shortcuts
-
-- **Shortcut Keybinds:**
-  - ⌥Space: Toggle Float Window
-  - ⌘N / ⌘T: New Note Tab
-  - ⌘W: Close Current Note Tab
-  - ⌘K / ⌘O: Quick Switcher / Palette
-  - ⌘,: Settings & Keybinds
-  - ⌥P: Pin / Always on Top
-`,
-    createdAt: Date.now() - 86400000,
-    updatedAt: Date.now() - 3600000,
-  },
-];
-
-export function useNotes() {
-  const [notes, setNotes] = useState<Note[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (saved) {
-        const parsed: Note[] = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          // Clean legacy strings
-          const cleaned = parsed.map(n => ({
-            ...n,
-            title: n.title.replace('FloatNotes', 'Float'),
-            content: cleanLegacyContent(n.content),
-          }));
-          localStorage.removeItem(LEGACY_STORAGE_KEY);
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
-          return cleaned;
-        }
-      }
-    } catch (e) {
-      console.error('Error loading notes from localStorage:', e);
-    }
-    return INITIAL_NOTES;
-  });
-
-  const [activeNoteId, setActiveNoteId] = useState<string>(() => {
-    try {
-      const savedId = localStorage.getItem(ACTIVE_NOTE_KEY);
-      if (savedId && notes.some(n => n.id === savedId)) return savedId;
-    } catch {}
-    return notes[0]?.id || 'note-1';
-  });
-
-  const [lastSaved, setLastSaved] = useState<number>(Date.now());
-  const initialDiskSyncDone = useRef(false);
-
-  // Initialize storage directory and sync on mount
-  useEffect(() => {
-    initStorageDirectory().then(dir => {
-      if (!initialDiskSyncDone.current && dir) {
-        initialDiskSyncDone.current = true;
-        const settings = getStoredSettings();
-        if (settings.autoSaveToDisk) {
-          notes.forEach(note => {
-            saveNoteMarkdownToDisk(dir, note.title, note.content);
-          });
-        }
-      }
-    });
-  }, [notes]);
-
-  // Save to localStorage and Disk
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
-      setLastSaved(Date.now());
-    } catch (e) {
-      console.error('Error persisting notes:', e);
-    }
-  }, [notes]);
+  const onSyncEventRef = useRef(onSyncEvent);
+  onSyncEventRef.current = onSyncEvent;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(ACTIVE_NOTE_KEY, activeNoteId);
-    } catch {}
-  }, [activeNoteId]);
+    const stopEvents = lib.onEvent(event => onSyncEventRef.current?.(event));
+    void initStorageDirectory().then(dir => lib.start(dir));
 
-  const activeNote = notes.find(n => n.id === activeNoteId) || notes[0];
-
-  const updateActiveNoteContent = useCallback((newContent: string) => {
-    setNotes(prev =>
-      prev.map(note => {
-        if (note.id !== activeNoteId) return note;
-
-        // Auto-extract title from first heading if exists
-        let newTitle = note.title;
-        const firstLine = newContent.split('\n')[0]?.trim();
-        if (firstLine && firstLine.startsWith('# ')) {
-          newTitle = firstLine.replace(/^#\s+/, '').slice(0, 30);
-        }
-
-        const updatedNote = {
-          ...note,
-          title: newTitle || 'Untitled Note',
-          content: newContent,
-          updatedAt: Date.now(),
-        };
-
-        // Auto-save to disk in background
-        const settings = getStoredSettings();
-        if (settings.autoSaveToDisk && settings.notesDir) {
-          saveNoteMarkdownToDisk(settings.notesDir, updatedNote.title, updatedNote.content);
-        }
-
-        return updatedNote;
-      })
-    );
-  }, [activeNoteId]);
-
-  const createNote = useCallback(() => {
-    const newNote: Note = {
-      id: `note-${Date.now()}`,
-      title: 'New Note',
-      content: `# New Note\n\n`,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+    const sync = () => void lib.sync();
+    const flush = () => void lib.flush();
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') flush();
     };
-    setNotes(prev => [newNote, ...prev]);
-    setActiveNoteId(newNote.id);
+    window.addEventListener('focus', sync);
+    window.addEventListener('blur', flush);
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', flushWhenHidden);
+    const timer = setInterval(async () => {
+      if (await isWindowVisible()) sync();
+    }, SYNC_INTERVAL_MS);
 
-    const settings = getStoredSettings();
-    if (settings.autoSaveToDisk && settings.notesDir) {
-      saveNoteMarkdownToDisk(settings.notesDir, newNote.title, newNote.content);
-    }
-  }, []);
+    return () => {
+      stopEvents();
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('blur', flush);
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+      clearInterval(timer);
+    };
+  }, [lib]);
 
-  const deleteActiveNote = useCallback(() => {
-    const current = notes.find(n => n.id === activeNoteId);
-    const settings = getStoredSettings();
-    if (current && settings.notesDir) {
-      deleteNoteMarkdownFromDisk(settings.notesDir, current.title);
-    }
+  const preview = useMemo(previewNotes, []);
+  const ready = snapshot.loaded && snapshot.tabs.length > 0;
 
-    if (notes.length <= 1) {
-      // Clear content so there is always one active note
-      updateActiveNoteContent('# Scratchpad\n\n');
-      return;
-    }
+  const notes = useMemo<Note[]>(
+    () =>
+      snapshot.loaded
+        ? snapshot.tabs.map(tab => ({
+            id: tab.id,
+            title: tab.title,
+            content: tab.content,
+            createdAt: tab.modifiedMs,
+            updatedAt: tab.modifiedMs,
+          }))
+        : preview,
+    [snapshot.loaded, snapshot.tabs, preview]
+  );
 
-    setNotes(prev => {
-      const filtered = prev.filter(n => n.id !== activeNoteId);
-      setActiveNoteId(filtered[0]?.id || '');
-      return filtered;
-    });
-  }, [activeNoteId, notes, updateActiveNoteContent]);
+  const activeNoteId = ready ? snapshot.activeId : (notes[0]?.id ?? '');
+  const activeNote = notes.find(n => n.id === activeNoteId) ?? notes[0] ?? BLANK_NOTE;
 
-  // Close tab / note (⌘W)
-  const closeActiveNote = useCallback(() => {
-    deleteActiveNote();
-  }, [deleteActiveNote]);
+  const setActiveNoteId = useCallback((id: string) => lib.activate(id), [lib]);
 
-  // Switch to next tab (⌘])
-  const switchToNextNote = useCallback(() => {
-    const idx = notes.findIndex(n => n.id === activeNoteId);
-    if (idx !== -1) {
-      const nextIdx = (idx + 1) % notes.length;
-      setActiveNoteId(notes[nextIdx].id);
-    }
-  }, [notes, activeNoteId]);
+  const updateActiveNoteContent = useCallback(
+    (content: string) => lib.edit(lib.getSnapshot().activeId, content),
+    [lib]
+  );
 
-  // Switch to previous tab (⌘[)
-  const switchToPrevNote = useCallback(() => {
-    const idx = notes.findIndex(n => n.id === activeNoteId);
-    if (idx !== -1) {
-      const prevIdx = (idx - 1 + notes.length) % notes.length;
-      setActiveNoteId(notes[prevIdx].id);
-    }
-  }, [notes, activeNoteId]);
+  const createNote = useCallback(() => lib.create(), [lib]);
+  const closeActiveNote = useCallback(() => lib.close(lib.getSnapshot().activeId), [lib]);
+  const deleteActiveNote = useCallback(() => lib.remove(lib.getSnapshot().activeId), [lib]);
+
+  const step = useCallback(
+    (offset: number) => {
+      const { tabs, activeId } = lib.getSnapshot();
+      const index = tabs.findIndex(tab => tab.id === activeId);
+      if (index !== -1) lib.activate(tabs[(index + offset + tabs.length) % tabs.length].id);
+    },
+    [lib]
+  );
+  const switchToNextNote = useCallback(() => step(1), [step]);
+  const switchToPrevNote = useCallback(() => step(-1), [step]);
+
+  const openNote = useCallback(
+    (name: string, inPlace = false) => (inPlace ? lib.openInPlace(name) : lib.open(name)),
+    [lib]
+  );
+
+  const switchFolder = useCallback(
+    async (dir: string) => {
+      const switched = await lib.switchFolder(dir);
+      if (switched) saveStoredSettings({ notesDir: dir });
+      return switched;
+    },
+    [lib]
+  );
+
+  const flushNotes = useCallback(() => lib.flush(), [lib]);
 
   return {
     notes,
+    allNotes: snapshot.all,
     activeNote,
     activeNoteId,
+    /** False until the folder has been read. The notes shown before that are a preview and cannot be edited. */
+    ready,
     setActiveNoteId,
     updateActiveNoteContent,
     createNote,
@@ -241,6 +164,8 @@ export function useNotes() {
     closeActiveNote,
     switchToNextNote,
     switchToPrevNote,
-    lastSaved,
+    openNote,
+    switchFolder,
+    flushNotes,
   };
 }

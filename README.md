@@ -32,10 +32,13 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
   - Always in rendered preview mode—zero clunky "edit vs preview" toggle.
   - Interactive clickable checkboxes with fluid spring tick and strikethrough.
   - Auto-formatting as you type (`# `, `## `, `### `, `[] `, `- `, `> `).
-- **Native Local File Storage (`.md`)**:
-  - Automatically saves notes to local disk at `~/Documents/Float` (or your custom directory).
-  - Pure raw Markdown files readable directly by Obsidian, VS Code, iA Writer, or Finder with zero lock-in.
-  - Native macOS folder picker in Settings.
+- **Your Notes Folder Is the Source of Truth (`.md`)**:
+  - Every `.md` file in `~/Documents/Float` (or the folder you choose) is a note, and each note is one file. Float keeps no other copy.
+  - Pure raw Markdown with no front matter and no sidecar files, readable directly by Obsidian, VS Code, iA Writer, or Finder with zero lock-in.
+  - Edits made in other apps show up in Float within a couple of seconds. If a note changes in Float and on disk at once, Float keeps both and writes the disk version to `<name> (conflict YYYY-MM-DD HHmm).md`.
+  - Notes Float creates are named after their first `# ` heading and renamed when the heading changes. Files you created or renamed yourself are never renamed.
+  - Search every note in the folder from `⌘K`, open or closed.
+  - Native macOS folder picker in Settings. Changing the folder shows the notes already in it and leaves the old folder untouched.
 - **Instant Slash Commands (`/`)**:
   - Type `/` anywhere to reveal the fuzzy-searchable command menu.
   - Insert `/todo`, `/h1`..`/h3`, `/code`, `/callout`, `/quote`, `/bullet`, `/divider`, `/timestamp`.
@@ -46,7 +49,7 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
   - **Fluid Morphing Palette:** The `⌘K` command sheet springs smoothly from the trigger origin.
 - **Settings & Shortcut Customization (`⌘,`)**:
   - Dedicated Settings modal with 4 intuitive panels:
-    - **Storage & Files**: Choose your disk directory, reveal in Finder, toggle auto-save.
+    - **Storage & Files**: Choose your notes folder and reveal it in Finder.
     - **Shortcuts**: View and customize keyboard shortcuts for note lifecycle.
     - **License & Pro**: Manage Float Pro lifetime license via Dodo Payments.
     - **Appearance**: One-click theme switching with live preview chips.
@@ -61,7 +64,8 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
   - Header note tabs with `+` button.
   - Switch notes with `⌘1` .. `⌘9` or `⌘[` / `⌘]`.
   - Create note with `⌘N` / `⌘T`.
-  - Close active note tab with `⌘W`.
+  - Close the active tab with `⌘W`. The note's file stays in the folder, and `⌘K` search reopens it.
+  - "Delete note" in `⌘K` moves the file to the macOS Trash.
 
 ---
 
@@ -72,10 +76,10 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
 | `⌥ + Space` | Summon / Dismiss Floating Note anywhere on system |
 | `⌘,` | Open Settings & Keybinds Modal |
 | `⌘N` / `⌘T` | Create a New Note Tab |
-| `⌘W` | Close Active Note Tab |
+| `⌘W` | Close Active Tab (the file stays in the folder) |
 | `⌘[` / `⌘]` | Switch to Previous / Next Note Tab |
 | `⌘1` .. `⌘9` | Quick-switch directly to Note 1 through 9 |
-| `⌘K` / `⌘O` | Open Actions Command Palette / Switcher |
+| `⌘K` / `⌘O` | Open Command Palette: run actions and search all notes |
 | `⌥P` | Toggle Pin on Desktop (Always on Top) |
 | `/` | Trigger Slash Command Menu |
 | `⌘C` | Copy Note Markdown to Clipboard |

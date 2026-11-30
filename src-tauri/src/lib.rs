@@ -1,3 +1,5 @@
+mod notes;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -115,22 +117,6 @@ fn get_default_notes_dir() -> Result<String, String> {
     let path = std::path::Path::new(&home).join("Documents").join("Float");
     let _ = std::fs::create_dir_all(&path);
     Ok(path.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-fn save_note_file(file_path: String, content: String) -> Result<(), String> {
-    if let Some(parent) = std::path::Path::new(&file_path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::write(&file_path, content).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn delete_note_file(file_path: String) -> Result<(), String> {
-    if std::path::Path::new(&file_path).exists() {
-        let _ = std::fs::remove_file(&file_path);
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -277,10 +263,12 @@ pub fn run() {
             minimize_window,
             open_url,
             get_default_notes_dir,
-            save_note_file,
-            delete_note_file,
             reveal_in_finder,
-            pick_folder
+            pick_folder,
+            notes::scan_notes,
+            notes::write_note,
+            notes::rename_note,
+            notes::trash_note
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

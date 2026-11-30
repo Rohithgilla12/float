@@ -1,21 +1,19 @@
 export interface StorageSettings {
   notesDir: string;
-  autoSaveToDisk: boolean;
 }
 
 const STORAGE_SETTINGS_KEY = 'float_storage_settings_v1';
+const DEFAULT_NOTES_DIR = '~/Documents/Float';
 
 export function getStoredSettings(): StorageSettings {
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw) as { notesDir?: unknown };
+      if (typeof parsed.notesDir === 'string' && parsed.notesDir) return { notesDir: parsed.notesDir };
     }
   } catch {}
-  return {
-    notesDir: '~/Documents/Float',
-    autoSaveToDisk: true,
-  };
+  return { notesDir: DEFAULT_NOTES_DIR };
 }
 
 export function saveStoredSettings(settings: StorageSettings): void {
@@ -24,7 +22,7 @@ export function saveStoredSettings(settings: StorageSettings): void {
   } catch {}
 }
 
-const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+export const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
 export async function initStorageDirectory(): Promise<string> {
   const current = getStoredSettings();
@@ -32,8 +30,8 @@ export async function initStorageDirectory(): Promise<string> {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const defaultDir = await invoke<string>('get_default_notes_dir');
-      if (current.notesDir === '~/Documents/Float' || !current.notesDir) {
-        saveStoredSettings({ ...current, notesDir: defaultDir });
+      if (current.notesDir === DEFAULT_NOTES_DIR) {
+        saveStoredSettings({ notesDir: defaultDir });
         return defaultDir;
       }
       return current.notesDir;
@@ -63,29 +61,5 @@ export async function revealStorageInFinder(dir: string): Promise<void> {
     await invoke('reveal_in_finder', { path: dir });
   } catch (e) {
     console.error('Failed to reveal in Finder:', e);
-  }
-}
-
-export async function saveNoteMarkdownToDisk(dir: string, title: string, content: string): Promise<void> {
-  if (!isTauri) return;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const cleanName = (title || 'untitled').replace(/[/\\?%*:|"<>]/g, '_').trim() || 'note';
-    const filePath = `${dir}/${cleanName}.md`;
-    await invoke('save_note_file', { filePath, content });
-  } catch (e) {
-    console.error('Failed to save note to disk:', e);
-  }
-}
-
-export async function deleteNoteMarkdownFromDisk(dir: string, title: string): Promise<void> {
-  if (!isTauri) return;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const cleanName = (title || 'untitled').replace(/[/\\?%*:|"<>]/g, '_').trim() || 'note';
-    const filePath = `${dir}/${cleanName}.md`;
-    await invoke('delete_note_file', { filePath });
-  } catch (e) {
-    console.error('Failed to delete note from disk:', e);
   }
 }

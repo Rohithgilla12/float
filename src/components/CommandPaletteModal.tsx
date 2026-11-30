@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Copy,
   Pin,
@@ -17,10 +17,14 @@ import {
   Volume2,
   VolumeX,
   ArrowDownToLine,
+  FileText,
 } from 'lucide-react';
 import { isThemeUnlocked, PRO_PRICE } from '../utils/license';
 import { ThemeId, THEMES } from '../types/theme';
 import { haptics } from '../utils/audioHaptics';
+import { searchNotes, Searchable } from '../sync/search';
+
+const NOTES_CATEGORY = 'Notes';
 
 interface CommandPaletteModalProps {
   isOpen: boolean;
@@ -44,6 +48,8 @@ interface CommandPaletteModalProps {
   soundsOn?: boolean;
   onToggleSounds?: () => void;
   onCheckForUpdates?: () => void;
+  notes?: readonly Searchable[];
+  onOpenNote?: (name: string) => void;
 }
 
 interface ActionItem {
@@ -78,6 +84,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   soundsOn = true,
   onToggleSounds,
   onCheckForUpdates,
+  notes,
+  onOpenNote,
 }) => {
   const proTag = isPro ? undefined : 'Pro';
   const [search, setSearch] = useState('');
@@ -257,7 +265,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     {
       id: 'new',
       label: 'New note',
-      description: 'Open a fresh tab',
+      description: 'Create a note in a new tab',
       shortcut: '⌘N',
       icon: <Plus className="w-4 h-4 text-blue-400" />,
       category: 'Note Management',
@@ -281,7 +289,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     {
       id: 'delete',
       label: 'Delete note',
-      description: 'Remove this note and its file',
+      description: 'Move this note and its file to the Trash',
       shortcut: '⌘⌫',
       icon: <Trash2 className="w-4 h-4 text-rose-400" />,
       category: 'Danger',
@@ -314,11 +322,28 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }));
 
   const activeList = viewingThemes ? themeActions : mainActions;
-  const filteredActions = activeList.filter(
+  const matchingActions = activeList.filter(
     a =>
       a.label.toLowerCase().includes(search.toLowerCase()) ||
       a.description.toLowerCase().includes(search.toLowerCase())
   );
+
+  const noteHits = useMemo(
+    () => (notes && onOpenNote && !viewingThemes ? searchNotes(notes, search) : []),
+    [notes, onOpenNote, viewingThemes, search]
+  );
+  const noteActions: ActionItem[] = noteHits.map(hit => ({
+    id: `note:${hit.name}`,
+    label: hit.title,
+    description: hit.snippet || hit.name,
+    icon: <FileText className="w-4 h-4 text-[var(--accent-color)]" />,
+    category: NOTES_CATEGORY,
+    action: () => {
+      onOpenNote?.(hit.name);
+      onClose();
+    },
+  }));
+  const filteredActions = [...matchingActions, ...noteActions];
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -373,7 +398,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder={viewingThemes ? 'Search themes' : 'Type a command'}
+            placeholder={viewingThemes ? 'Search themes' : 'Type a command or search notes'}
             className="bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none w-full font-sans"
           />
           <kbd className="px-1.5 py-0.5 rounded bg-[var(--kbd-bg)] border border-[var(--kbd-border)] text-[10px] font-mono text-[var(--text-muted)]">
@@ -403,9 +428,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           ) : (
             filteredActions.map((item, idx) => {
               const isSelected = idx === selectedIndex;
+              const startsNotes = item.category === NOTES_CATEGORY && filteredActions[idx - 1]?.category !== NOTES_CATEGORY;
               return (
+                <React.Fragment key={item.id}>
+                {startsNotes && (
+                  <div className="px-3 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
+                    Notes
+                  </div>
+                )}
                 <div
-                  key={item.id}
                   onClick={() => {
                     haptics.playClick();
                     item.action();
@@ -448,6 +479,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     )}
                   </div>
                 </div>
+                </React.Fragment>
               );
             })
           )}

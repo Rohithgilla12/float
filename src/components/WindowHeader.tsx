@@ -20,6 +20,8 @@ interface WindowHeaderProps {
   onOpenLicense?: () => void;
 }
 
+const MAX_VISIBLE_TABS = 4;
+
 export const WindowHeader: React.FC<WindowHeaderProps> = ({
   notes,
   activeNoteId,
@@ -36,6 +38,13 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
   isPro,
   onOpenLicense,
 }) => {
+  // Only a few tabs fit. When the active one is further along, it takes the last visible slot.
+  const visibleTabs = notes.slice(0, MAX_VISIBLE_TABS).map((note, index) => ({ note, index }));
+  const activeIndex = notes.findIndex(note => note.id === activeNoteId);
+  if (activeIndex >= MAX_VISIBLE_TABS) {
+    visibleTabs[MAX_VISIBLE_TABS - 1] = { note: notes[activeIndex], index: activeIndex };
+  }
+
   return (
     <div
       data-tauri-drag-region
@@ -45,7 +54,7 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
       <div className="flex items-center gap-2" data-tauri-drag-region>
         <button
           onClick={onCloseWindow}
-          title="Close (⌘W or Esc)"
+          title="Hide window (Esc)"
           className="mac-dot bg-[#FF5F56] border border-[#E0443E]/50 hover:opacity-80 active:opacity-60 cursor-pointer"
         />
         <button
@@ -61,7 +70,7 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
 
       {/* Center: Note Switcher Tabs */}
       <div data-tauri-drag-region className="flex items-center gap-1 bg-black/10 dark:bg-white/5 p-0.5 rounded-lg border border-[var(--border-subtle)] max-w-[260px] overflow-x-auto scrollbar-none">
-        {notes.slice(0, 4).map((note, idx) => {
+        {visibleTabs.map(({ note, index: idx }) => {
           const isActive = note.id === activeNoteId;
           return (
             <button

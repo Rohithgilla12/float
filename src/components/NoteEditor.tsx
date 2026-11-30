@@ -65,7 +65,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const pendingCaretAtEnd = useRef<string | null>(null);
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
-  const isInternalUpdate = useRef(false);
+  const lastSyncedContent = useRef<string | null>(null);
 
   // Auto-resize single textarea to fit its text height
   const autoResize = useCallback((el: HTMLTextAreaElement | null) => {
@@ -74,12 +74,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     el.style.height = `${Math.max(24, el.scrollHeight)}px`;
   }, []);
 
-  // Sync external content changes (e.g. initial mount or switching active note)
+  // Sync external content changes (initial mount, switching notes, or the file changing on disk).
+  // The parent echoes our own edits back as `content`; rebuilding the blocks from an echo would
+  // move the caret, so only text the editor did not produce itself is treated as external.
   useEffect(() => {
-    if (isInternalUpdate.current) {
-      isInternalUpdate.current = false;
-      return;
-    }
+    if (content === lastSyncedContent.current) return;
+    lastSyncedContent.current = content;
     const parsed = parseMarkdownToBlocks(content);
     setBlocks(parsed);
     setBlockRange(null);
@@ -103,9 +103,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   // Propagate block changes to parent markdown
   const notifyChange = useCallback((newBlocks: EditorBlock[]) => {
-    isInternalUpdate.current = true;
     setBlocks(newBlocks);
     const md = serializeBlocksToMarkdown(newBlocks);
+    lastSyncedContent.current = md;
     onChange(md);
   }, [onChange]);
 

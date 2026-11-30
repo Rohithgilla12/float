@@ -33,7 +33,6 @@ import {
 import { currentVersion } from '../utils/updater';
 import {
   getStoredSettings,
-  saveStoredSettings,
   pickStorageFolder,
   revealStorageInFinder,
   initStorageDirectory,
@@ -50,6 +49,7 @@ interface SettingsModalProps {
   onLicenseChanged: (status: LicenseStatus) => void;
   onRequirePro: (feature: ProFeature) => void;
   onShowToast: (msg: string) => void;
+  onSwitchFolder: (dir: string) => Promise<boolean>;
   opacity?: number;
   onChangeOpacity?: (opacity: number) => void;
   textSize?: number;
@@ -69,6 +69,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLicenseChanged,
   onRequirePro,
   onShowToast,
+  onSwitchFolder,
   opacity = 1.0,
   onChangeOpacity,
   textSize = DEFAULT_TEXT_SIZE,
@@ -125,24 +126,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     const picked = await pickStorageFolder();
-    if (picked) {
-      const updated = { ...storageSettings, notesDir: picked };
-      setStorageSettings(updated);
-      saveStoredSettings(updated);
+    if (!picked) return;
+    if (await onSwitchFolder(picked)) {
+      setStorageSettings({ notesDir: picked });
       onShowToast(`Notes folder: ${picked}`);
+    } else {
+      onShowToast('Could not switch folders. Your notes are still in the current one.');
     }
   };
 
   const handleRevealFinder = () => {
     haptics.playClick();
     revealStorageInFinder(storageSettings.notesDir);
-  };
-
-  const handleToggleAutoSave = () => {
-    haptics.playClick();
-    const updated = { ...storageSettings, autoSaveToDisk: !storageSettings.autoSaveToDisk };
-    setStorageSettings(updated);
-    saveStoredSettings(updated);
   };
 
   const handleUpdateKeybind = <K extends keyof KeybindSettings>(key: K, value: KeybindSettings[K]) => {
@@ -273,9 +268,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeTab === 'storage' && (
             <div className="space-y-5">
               <div>
-                <h3 className="text-sm font-semibold">Notes Folder Location</h3>
+                <h3 className="text-sm font-semibold">Notes Folder</h3>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
-                  Float automatically writes each note as a raw, portable Markdown file (<code className="font-mono text-[11px]">.md</code>) to this directory.
+                  This folder is where your notes live. Every Markdown file (<code className="font-mono text-[11px]">.md</code>) in it is a note, and each note is one file.
                 </p>
 
                 <div className="mt-3 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] flex items-center justify-between gap-3 font-mono text-xs text-[var(--text-secondary)]">
@@ -299,26 +294,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-[var(--border-subtle)] flex items-center justify-between">
-                <div>
-                  <h4 className="text-xs font-semibold">Auto-Save Markdown Files</h4>
-                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                    Sync changes instantly to disk so your notes are accessible in Obsidian, VS Code, or Finder.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleToggleAutoSave}
-                  className={`w-10 h-5 rounded-full transition-colors relative cursor-pointer ${
-                    storageSettings.autoSaveToDisk ? 'bg-amber-500' : 'bg-white/10'
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                      storageSettings.autoSaveToDisk ? 'left-5' : 'left-0.5'
-                    }`}
-                  />
-                </button>
+              <div className="pt-4 border-t border-[var(--border-subtle)]">
+                <h4 className="text-xs font-semibold">Works with your other apps</h4>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Float saves as you type. Edits you make in Obsidian, VS Code, or Finder show up in Float, and if a note changes in both places at once Float keeps both versions. Closing a tab keeps the file, and changing the folder leaves the notes in the old one where they are.
+                </p>
               </div>
 
               <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400 flex items-center gap-2">
@@ -368,8 +348,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Close Tab Shortcut */}
               <div className="flex items-center justify-between p-3 rounded-xl bg-black/10 border border-[var(--border-subtle)]">
                 <div>
-                  <div className="text-xs font-semibold">Close Active Note / Tab</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">Close current tab and switch to adjacent</div>
+                  <div className="text-xs font-semibold">Close Active Tab</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">Close the tab and keep the note's file in the folder</div>
                 </div>
                 <span className="px-2.5 py-1 rounded-lg bg-[var(--kbd-bg)] border border-[var(--kbd-border)] text-xs font-mono font-semibold text-[var(--text-primary)]">
                   ⌘W

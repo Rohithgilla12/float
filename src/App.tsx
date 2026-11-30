@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useNotes } from './hooks/useNotes';
+import { useNotes, LibraryEvent } from './hooks/useNotes';
 import { useTheme } from './hooks/useTheme';
 import { WindowHeader } from './components/WindowHeader';
 import { NoteEditor } from './components/NoteEditor';
@@ -27,10 +27,27 @@ const OPACITY_STORAGE_KEY = 'float_window_opacity';
 const STARTUP_UPDATE_CHECK_DELAY_MS = 4000;
 
 export const App: React.FC = () => {
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+  }, []);
+
+  const handleSyncEvent = useCallback(
+    (event: LibraryEvent) => {
+      if (event.type === 'conflict') showToast(`Kept both versions of ${event.title}`);
+      else if (event.type === 'removed') showToast(`${event.title} was removed from the folder`);
+      else showToast('Cannot reach the notes folder');
+    },
+    [showToast]
+  );
+
   const {
     notes,
+    allNotes,
     activeNote,
     activeNoteId,
+    ready,
     setActiveNoteId,
     updateActiveNoteContent,
     createNote,
@@ -38,7 +55,10 @@ export const App: React.FC = () => {
     closeActiveNote,
     switchToNextNote,
     switchToPrevNote,
-  } = useNotes();
+    openNote,
+    switchFolder,
+    flushNotes,
+  } = useNotes(handleSyncEvent);
 
   const { theme, themeConfig, setTheme, toggleLightDark } = useTheme();
 
@@ -62,7 +82,6 @@ export const App: React.FC = () => {
   });
   const [textSize, setTextSize] = useState<number>(getStoredTextSize);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(getStoredLicense);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdate | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
@@ -74,10 +93,6 @@ export const App: React.FC = () => {
   const windowShellRef = useRef<HTMLDivElement>(null);
   const activeNoteRef = useRef(activeNote);
   activeNoteRef.current = activeNote;
-
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-  }, []);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -182,23 +197,25 @@ export const App: React.FC = () => {
 
   const handleCloseWindow = useCallback(async () => {
     haptics.playClick();
+    await flushNotes();
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('hide_window');
     } catch {
-      showToast('Close window (⌘W or Esc)');
+      showToast('Hide window (Esc)');
     }
-  }, [showToast]);
+  }, [showToast, flushNotes]);
 
   const handleMinimizeWindow = useCallback(async () => {
     haptics.playClick();
+    await flushNotes();
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('minimize_window');
     } catch {
       showToast('Minimise window (⌘M)');
     }
-  }, [showToast]);
+  }, [showToast, flushNotes]);
 
   const persistOpacity = (next: number) => {
     try {
@@ -287,9 +304,23 @@ export const App: React.FC = () => {
       return;
     }
     haptics.playClick();
-    createNote();
-    showToast('New note');
+    createNote().then(created => showToast(created ? 'New note' : 'Could not create a note'));
   }, [isPro, notes.length, openLicense, createNote, showToast]);
+
+  const handleOpenNote = useCallback(
+    (name: string) => {
+      // At the free tab limit a note from search takes the active tab's place instead of adding one.
+      openNote(name, !isPro && notes.length >= FREE_NOTE_LIMIT);
+    },
+    [isPro, notes.length, openNote]
+  );
+
+  const handleDeleteNote = useCallback(() => {
+    haptics.playClick();
+    deleteActiveNote().then(removed =>
+      showToast(removed ? 'Moved to Trash' : 'Could not move the note to the Trash')
+    );
+  }, [deleteActiveNote, showToast]);
 
   const handleSelectTheme = useCallback(
     (next: ThemeId) => {
@@ -390,7 +421,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         haptics.playClick();
         closeActiveNote();
-        showToast('Closed note');
+        showToast('Closed tab');
         return;
       }
       if (mod && (e.key === ']' || (e.shiftKey && e.key === '}'))) {
@@ -534,15 +565,18 @@ export const App: React.FC = () => {
           />
         )}
 
-        <NoteEditor
-          content={activeNote.content}
-          onChange={updateActiveNoteContent}
-          onOpenActions={openActions}
-          textSize={textSize}
-          onTaskCheckBurst={(x, y) => {
-            particleCanvasRef.current?.burst(x, y, [themeConfig.accent, '#FFFFFF', '#38BDF8', '#F59E0B']);
-          }}
-        />
+        {/* Until the folder is read the editor shows a preview, and typing into it would be lost. */}
+        <div className="contents" {...(ready ? {} : { inert: '' })}>
+          <NoteEditor
+            content={activeNote.content}
+            onChange={updateActiveNoteContent}
+            onOpenActions={openActions}
+            textSize={textSize}
+            onTaskCheckBurst={(x, y) => {
+              particleCanvasRef.current?.burst(x, y, [themeConfig.accent, '#FFFFFF', '#38BDF8', '#F59E0B']);
+            }}
+          />
+        </div>
 
         {!isFocusMode && (
           <ActionBar
@@ -564,11 +598,9 @@ export const App: React.FC = () => {
           currentTheme={theme}
           onSelectTheme={handleSelectTheme}
           onCreateNote={handleCreateNote}
-          onDeleteNote={() => {
-            haptics.playClick();
-            deleteActiveNote();
-            showToast('Deleted note');
-          }}
+          onDeleteNote={handleDeleteNote}
+          notes={allNotes}
+          onOpenNote={handleOpenNote}
           onExportNote={handleExportNote}
           isPro={isPro}
           onOpenLicense={() => openLicense(null)}
@@ -600,6 +632,7 @@ export const App: React.FC = () => {
           onLicenseChanged={applyLicense}
           onRequirePro={feature => openLicense(feature)}
           onShowToast={showToast}
+          onSwitchFolder={switchFolder}
           opacity={opacity}
           onChangeOpacity={handleSetOpacity}
           textSize={textSize}
