@@ -2,7 +2,7 @@ const TEXT_SIZE_STORAGE_KEY = 'float_editor_text_size';
 
 // Body text sizes in px. Headings and code scale from the body size.
 export const TEXT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
-export const DEFAULT_TEXT_SIZE = 13;
+export const DEFAULT_TEXT_SIZE = 15;
 
 export function getStoredTextSize(): number {
   try {

@@ -469,9 +469,10 @@ export const App: React.FC = () => {
         }
         if (isTauri) {
           if (document.querySelector('.slash-popover, .bubble-popover')) return;
-          const activeTag = document.activeElement?.tagName?.toLowerCase();
-          if (activeTag === 'textarea' || activeTag === 'input') {
-            (document.activeElement as HTMLElement)?.blur();
+          const active = document.activeElement as HTMLElement | null;
+          const activeTag = active?.tagName.toLowerCase();
+          if (active && (activeTag === 'textarea' || activeTag === 'input' || active.isContentEditable)) {
+            active.blur();
             return;
           }
           e.preventDefault();
@@ -568,9 +569,9 @@ export const App: React.FC = () => {
         {/* Until the folder is read the editor shows a preview, and typing into it would be lost. */}
         <div className="contents" {...(ready ? {} : { inert: '' })}>
           <NoteEditor
+            noteId={activeNoteId}
             content={activeNote.content}
             onChange={updateActiveNoteContent}
-            onOpenActions={openActions}
             textSize={textSize}
             onTaskCheckBurst={(x, y) => {
               particleCanvasRef.current?.burst(x, y, [themeConfig.accent, '#FFFFFF', '#38BDF8', '#F59E0B']);
