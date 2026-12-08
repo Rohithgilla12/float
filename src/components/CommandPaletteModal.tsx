@@ -18,6 +18,8 @@ import {
   VolumeX,
   ArrowDownToLine,
   FileText,
+  SunMoon,
+  EyeOff,
 } from 'lucide-react';
 import { isThemeUnlocked, PRO_PRICE } from '../utils/license';
 import { ThemeId, THEMES } from '../types/theme';
@@ -34,6 +36,10 @@ interface CommandPaletteModalProps {
   onTogglePin: () => void;
   currentTheme: ThemeId;
   onSelectTheme: (theme: ThemeId) => void;
+  onToggleThemeMode?: () => void;
+  fadeWhileTyping?: boolean;
+  onToggleFadeWhileTyping?: () => void;
+  noteStats?: { words: number; characters: number };
   onCreateNote: () => void;
   onDeleteNote: () => void;
   onExportNote: () => void;
@@ -70,6 +76,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onTogglePin,
   currentTheme,
   onSelectTheme,
+  onToggleThemeMode,
+  fadeWhileTyping,
+  onToggleFadeWhileTyping,
+  noteStats,
   onCreateNote,
   onDeleteNote,
   onExportNote,
@@ -246,6 +256,35 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         setSelectedIndex(0);
       },
     },
+    ...(onToggleThemeMode
+      ? [
+          {
+            id: 'theme-mode',
+            label: THEMES[currentTheme].isDark ? 'Switch to light mode' : 'Switch to dark mode',
+            description: 'Flip between the light and dark theme',
+            icon: <SunMoon className="w-4 h-4 text-amber-400" />,
+            category: 'Preferences',
+            action: () => {
+              onToggleThemeMode();
+              onClose();
+            },
+          },
+        ]
+      : []),
+    ...(onToggleFadeWhileTyping
+      ? [
+          {
+            id: 'fade-while-typing',
+            label: fadeWhileTyping ? 'Keep controls visible while typing' : 'Fade controls while typing',
+            description: 'Dim the tabs and buttons until the pointer moves',
+            icon: <EyeOff className="w-4 h-4 text-slate-400" />,
+            category: 'Preferences',
+            action: () => {
+              onToggleFadeWhileTyping();
+            },
+          },
+        ]
+      : []),
     ...(onOpenSettings
       ? [
           {
@@ -487,8 +526,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
         {/* Footer Shortcut Helper */}
         <div className="px-4 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-mono text-[var(--text-muted)] flex items-center justify-between">
-          <span>Navigate with <kbd>↑</kbd> <kbd>↓</kbd></span>
-          <span>Execute <kbd>↵</kbd></span>
+          <span>
+            <kbd>↑</kbd> <kbd>↓</kbd> to move, <kbd>↵</kbd> to run
+          </span>
+          {noteStats && (
+            <span>
+              {noteStats.words.toLocaleString()} words · {noteStats.characters.toLocaleString()} characters
+            </span>
+          )}
         </div>
       </div>
     </div>

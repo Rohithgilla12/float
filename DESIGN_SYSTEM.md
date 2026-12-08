@@ -111,14 +111,14 @@ flowchart TD
     subgraph Frontend["React 19 + TypeScript + Tailwind"]
         NoteCanvas["TipTap / ProseMirror Rich Markdown Canvas"]
         SlashMenu["Raycast Slash Command Palette (/)"]
-        ActionBar["Raycast Action Bar (⌘K Actions)"]
+        CommandPalette["Command Palette (⌘K Actions)"]
         ThemeEngine["Dynamic CSS Custom Properties (Latte, Mocha, Obsidian, Paper)"]
     end
 
     GlobalHotkey --> WindowManager
     WindowManager --> Frontend
     Frontend <--> Storage
-    Frontend --> ActionBar
+    Frontend --> CommandPalette
     Frontend --> SlashMenu
 ```
 

@@ -3,7 +3,6 @@ import { useNotes, LibraryEvent } from './hooks/useNotes';
 import { useTheme } from './hooks/useTheme';
 import { WindowHeader } from './components/WindowHeader';
 import { NoteEditor } from './components/NoteEditor';
-import { ActionBar } from './components/ActionBar';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { LicenseModal } from './components/LicenseModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -24,6 +23,7 @@ import { ThemeId } from './types/theme';
 import { DEFAULT_TEXT_SIZE, getStoredTextSize, stepTextSize, storeTextSize } from './utils/textSize';
 
 const OPACITY_STORAGE_KEY = 'float_window_opacity';
+const FADE_STORAGE_KEY = 'float_fade_while_typing';
 const STARTUP_UPDATE_CHECK_DELAY_MS = 4000;
 
 export const App: React.FC = () => {
@@ -87,10 +87,18 @@ export const App: React.FC = () => {
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
 
+  const [fadeWhileTyping, setFadeWhileTyping] = useState(() => {
+    try {
+      return localStorage.getItem(FADE_STORAGE_KEY) !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const [typing, setTyping] = useState(false);
+
   const isPro = licenseStatus.isPro;
 
   const particleCanvasRef = useRef<ParticleCanvasHandle>(null);
-  const windowShellRef = useRef<HTMLDivElement>(null);
   const activeNoteRef = useRef(activeNote);
   activeNoteRef.current = activeNote;
 
@@ -176,13 +184,34 @@ export const App: React.FC = () => {
     }
   }, [availableUpdate, showToast]);
 
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const win = windowShellRef.current;
-    if (!win) return;
-    const rect = win.getBoundingClientRect();
-    win.style.setProperty('--mouse-x', `${e.clientX - rect.left}px`);
-    win.style.setProperty('--mouse-y', `${e.clientY - rect.top}px`);
-  }, []);
+  // The header dims while the user types and returns as soon as the pointer moves.
+  useEffect(() => {
+    if (!fadeWhileTyping) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.key.length !== 1) return;
+      if ((e.target as HTMLElement | null)?.closest?.('.note-editor')) setTyping(true);
+    };
+    const wake = () => setTyping(false);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('mousemove', wake);
+    window.addEventListener('blur', wake);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('mousemove', wake);
+      window.removeEventListener('blur', wake);
+    };
+  }, [fadeWhileTyping]);
+
+  const handleToggleFadeWhileTyping = useCallback(() => {
+    setFadeWhileTyping(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem(FADE_STORAGE_KEY, next ? 'on' : 'off');
+      } catch {}
+      showToast(next ? 'Controls fade while you type' : 'Controls stay visible');
+      return next;
+    });
+  }, [showToast]);
 
   const handleTogglePin = useCallback(async () => {
     const nextState = !isPinned;
@@ -504,6 +533,9 @@ export const App: React.FC = () => {
     handleStepTextSize,
   ]);
 
+  const trimmed = activeNote.content.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+
   const openActions = () => {
     haptics.playClick();
     setActionsPaletteOpen(true);
@@ -516,12 +548,9 @@ export const App: React.FC = () => {
   return (
     <div className={`theme-${theme} w-full h-full flex flex-col overflow-hidden bg-transparent`}>
       <div
-        ref={windowShellRef}
-        onMouseMove={handleMouseMove}
         style={{ opacity }}
-        className="window-shell w-full h-full rounded-2xl flex flex-col overflow-hidden relative transition-opacity duration-150"
+        className={`window-shell ${typing && fadeWhileTyping ? 'chrome-quiet' : ''} w-full h-full rounded-2xl flex flex-col overflow-hidden relative transition-opacity duration-150`}
       >
-        <div className="specular-glow" />
         <ParticleBurstCanvas ref={particleCanvasRef} />
 
         {!isFocusMode ? (
@@ -535,13 +564,7 @@ export const App: React.FC = () => {
             onCreateNote={handleCreateNote}
             isPinned={isPinned}
             onTogglePin={handleTogglePin}
-            currentTheme={themeConfig}
-            onToggleThemeMode={() => {
-              haptics.playClick();
-              toggleLightDark();
-            }}
             onOpenActions={openActions}
-            onOpenSettings={openSettings}
             onCloseWindow={handleCloseWindow}
             onMinimizeWindow={handleMinimizeWindow}
             isPro={isPro}
@@ -579,15 +602,10 @@ export const App: React.FC = () => {
           />
         </div>
 
-        {!isFocusMode && (
-          <ActionBar
-            content={activeNote.content}
-            onOpenActions={openActions}
-            onOpenImageExport={handleOpenImageExport}
-            opacity={opacity}
-            onCycleOpacity={handleCycleOpacity}
-            isPro={isPro}
-          />
+        {!isFocusMode && words > 0 && (
+          <div className="word-count absolute bottom-2 right-3.5 z-20 font-mono text-[10px] text-[var(--text-muted)] opacity-70 pointer-events-none select-none">
+            {words} {words === 1 ? 'word' : 'words'}
+          </div>
         )}
 
         <CommandPaletteModal
@@ -598,6 +616,10 @@ export const App: React.FC = () => {
           onTogglePin={handleTogglePin}
           currentTheme={theme}
           onSelectTheme={handleSelectTheme}
+          onToggleThemeMode={toggleLightDark}
+          fadeWhileTyping={fadeWhileTyping}
+          onToggleFadeWhileTyping={handleToggleFadeWhileTyping}
+          noteStats={{ words, characters: activeNote.content.length }}
           onCreateNote={handleCreateNote}
           onDeleteNote={handleDeleteNote}
           notes={allNotes}
@@ -651,7 +673,7 @@ export const App: React.FC = () => {
         />
 
         {toastMessage && (
-          <div className="absolute bottom-12 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-xl bg-black/90 text-white border border-white/20 text-xs font-medium shadow-2xl pointer-events-none animate-fadeIn">
+          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-xl bg-black/90 text-white border border-white/20 text-xs font-medium shadow-2xl pointer-events-none animate-fadeIn">
             {toastMessage}
           </div>
         )}
