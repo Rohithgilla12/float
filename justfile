@@ -18,7 +18,7 @@ version:
 bump level:
     @node scripts/bump-version.mjs {{level}}
 
-# Bump, check, commit, tag, and push; CI then builds the draft release
+# Check, bump, commit, tag, and push; CI then builds the draft release
 release level:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -27,17 +27,21 @@ release level:
     git fetch --quiet origin main
     [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || { echo "main is not in sync with origin/main."; exit 1; }
 
+    npm test
+    npm run build:app
+    (cd src-tauri && cargo test --quiet)
+
+    # HEAD, not the index, so a failed commit after `git add` is undone too.
+    trap 'git checkout HEAD -- {{version_files}}' ERR
     version=$(node scripts/bump-version.mjs {{level}})
     if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-      git checkout -- {{version_files}}
+      git checkout HEAD -- {{version_files}}
       echo "Tag v$version already exists."; exit 1
     fi
 
-    npx tsc --noEmit
-    (cd src-tauri && cargo check --quiet)
-
     git add {{version_files}}
     git commit --quiet -m "chore: release $version"
+    trap - ERR
     git tag "v$version"
     git push --quiet origin main "v$version"
     echo "Pushed v$version. The release build takes about 13 minutes; then run: just publish"

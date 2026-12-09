@@ -20,6 +20,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # tauri-action names the release after tauri.conf.json, not the pushed tag.
+      - name: Check the tag matches the app version
+        run: |
+          [[ "$GITHUB_REF_TYPE" == tag ]] || { echo "::error::Run this workflow on a version tag, not $GITHUB_REF_NAME."; exit 1; }
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          [[ "${GITHUB_REF_NAME#v}" == "$version" ]] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in tauri.conf.json."; exit 1; }
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

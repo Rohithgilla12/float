@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   Folder,
   Keyboard,
@@ -27,8 +27,10 @@ import {
   isThemeUnlocked,
   activateDodoLicense,
   deactivateDodoLicense,
+  canActivateHere,
   openExternalLink,
   DODO_CHECKOUT_URL,
+  DOWNLOAD_URL,
 } from '../utils/license';
 import { currentVersion } from '../utils/updater';
 import {
@@ -37,8 +39,7 @@ import {
   revealStorageInFinder,
   initStorageDirectory,
 } from '../utils/storage';
-import { getKeybindSettings, saveKeybindSettings, KeybindSettings } from '../utils/keybinds';
-import { haptics, SoundProfile } from '../utils/audioHaptics';
+import { haptics, SoundProfile, useSoundProfile } from '../utils/audioHaptics';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -56,6 +57,8 @@ interface SettingsModalProps {
   onChangeTextSize?: (size: number) => void;
   onCheckForUpdates?: () => void;
   checkingUpdates?: boolean;
+  /** The notes folder cannot be read. Settings then opens on the folder, and choosing another one is free. */
+  folderUnreachable?: boolean;
 }
 
 type SettingsTab = 'storage' | 'shortcuts' | 'license' | 'appearance';
@@ -76,16 +79,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeTextSize,
   onCheckForUpdates,
   checkingUpdates = false,
+  folderUnreachable = false,
 }) => {
   const isPro = licenseStatus.isPro;
   const [appVersion, setAppVersion] = useState<string>('');
   const [activeTab, setActiveTab] = useState<SettingsTab>('storage');
   const [storageSettings, setStorageSettings] = useState(getStoredSettings);
-  const [keybinds, setKeybinds] = useState<KeybindSettings>(getKeybindSettings);
-  const [soundProfile, setSoundProfile] = useState<SoundProfile>(haptics.profile);
+  const soundProfile = useSoundProfile();
   const [licenseInput, setLicenseInput] = useState('');
   const [licenseLoading, setLicenseLoading] = useState(false);
   const [licenseMsg, setLicenseMsg] = useState<{ text: string; isError: boolean } | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isOpen) currentVersion().then(setAppVersion);
@@ -94,7 +98,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setStorageSettings(getStoredSettings());
-      setKeybinds(getKeybindSettings());
       setLicenseMsg(null);
       initStorageDirectory().then(dir => {
         if (dir) {
@@ -104,48 +107,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [isOpen]);
 
-  useEffect(() => {
+  // Runs on open only, so a folder that comes back while Settings is open does not move focus.
+  useLayoutEffect(() => {
     if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+    if (folderUnreachable) setActiveTab('storage');
+    dialogRef.current?.focus();
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   const handlePickFolder = async () => {
     haptics.playClick();
-    if (!isPro) {
+    if (!isPro && !folderUnreachable) {
       onRequirePro('folder');
       return;
     }
-    const picked = await pickStorageFolder();
+    let picked: string | null;
+    try {
+      picked = await pickStorageFolder();
+    } catch {
+      onShowToast('Could not open the folder picker.');
+      return;
+    }
     if (!picked) return;
     if (await onSwitchFolder(picked)) {
       setStorageSettings({ notesDir: picked });
       onShowToast(`Notes folder: ${picked}`);
     } else {
-      onShowToast('Could not switch folders. Your notes are still in the current one.');
+      onShowToast('Cannot use that folder.');
     }
   };
 
   const handleRevealFinder = () => {
     haptics.playClick();
     revealStorageInFinder(storageSettings.notesDir);
-  };
-
-  const handleUpdateKeybind = <K extends keyof KeybindSettings>(key: K, value: KeybindSettings[K]) => {
-    haptics.playClick();
-    const updated = { ...keybinds, [key]: value };
-    setKeybinds(updated);
-    saveKeybindSettings(updated);
-    onShowToast('Shortcut updated');
   };
 
   const handleActivateLicense = async (e?: React.FormEvent) => {
@@ -170,21 +165,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!confirm('Release the licence from this Mac? You can activate it again later.')) return;
     haptics.playClick();
     setLicenseLoading(true);
-    await deactivateDodoLicense();
+    setLicenseMsg(null);
+    const result = await deactivateDodoLicense();
     setLicenseLoading(false);
-    onLicenseChanged(FREE_LICENSE);
-    setLicenseMsg({ text: 'Licence released.', isError: false });
+    if (result.success) onLicenseChanged(FREE_LICENSE);
+    setLicenseMsg({ text: result.message, isError: !result.success });
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
       <div className="absolute inset-0" onClick={onClose} />
 
-      <div className="relative w-full max-w-xl rounded-2xl bg-[var(--bg-window-solid)] border border-[var(--border-highlight)] shadow-2xl overflow-hidden flex flex-col z-10 text-[var(--text-primary)]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        tabIndex={-1}
+        className="relative w-full max-w-xl rounded-2xl bg-[var(--bg-window-solid)] border border-[var(--border-highlight)] shadow-2xl overflow-hidden flex flex-col z-10 text-[var(--text-primary)] outline-none"
+      >
         {/* Header */}
         <div className="h-14 px-6 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-surface)]">
           <div className="flex items-center gap-2">
-            <span className="font-bold text-sm tracking-tight">Preferences &amp; Settings</span>
+            <span id="settings-title" className="font-bold text-sm tracking-tight">Preferences &amp; Settings</span>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--kbd-bg)] border border-[var(--kbd-border)] text-[var(--text-muted)]">
               Float
             </span>
@@ -200,13 +203,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex items-center gap-1 px-6 py-2 border-b border-[var(--border-subtle)] bg-black/10 text-xs">
+        <div className="flex items-center gap-1 px-6 py-2 border-b border-[var(--border-subtle)] bg-black/10 text-xs overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
             onClick={() => {
               haptics.playClick();
               setActiveTab('storage');
             }}
-            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-medium transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 shrink-0 whitespace-nowrap font-medium transition-all cursor-pointer ${
               activeTab === 'storage'
                 ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
@@ -221,7 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               haptics.playClick();
               setActiveTab('shortcuts');
             }}
-            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-medium transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 shrink-0 whitespace-nowrap font-medium transition-all cursor-pointer ${
               activeTab === 'shortcuts'
                 ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
@@ -236,7 +239,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               haptics.playClick();
               setActiveTab('license');
             }}
-            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-medium transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 shrink-0 whitespace-nowrap font-medium transition-all cursor-pointer ${
               activeTab === 'license'
                 ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
@@ -251,7 +254,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               haptics.playClick();
               setActiveTab('appearance');
             }}
-            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-medium transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 shrink-0 whitespace-nowrap font-medium transition-all cursor-pointer ${
               activeTab === 'appearance'
                 ? 'bg-[var(--bg-surface-active)] text-[var(--text-primary)] shadow-sm'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
@@ -280,7 +283,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={handlePickFolder}
                       className="px-2.5 py-1 rounded-lg bg-[var(--kbd-bg)] hover:bg-[var(--bg-surface-hover)] border border-[var(--kbd-border)] text-xs font-sans font-medium text-[var(--text-primary)] transition-all cursor-pointer flex items-center gap-1.5"
                     >
-                      {!isPro && <Lock className="w-3 h-3 text-amber-400" />}
+                      {!isPro && !folderUnreachable && <Lock className="w-3 h-3 text-amber-400" />}
                       <span>Change</span>
                     </button>
                     <button
@@ -301,8 +304,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400 flex items-center gap-2">
-                <Check className="w-4 h-4 shrink-0" />
+              <div className="p-3 rounded-xl bg-black/10 border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0 text-[var(--accent-color)]" />
                 <span>Zero proprietary formats. You own all your data in plain text.</span>
               </div>
             </div>
@@ -311,38 +314,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* TAB 2: KEYBOARD SHORTCUTS */}
           {activeTab === 'shortcuts' && (
             <div className="space-y-4">
-              <p className="text-xs text-[var(--text-muted)] mb-2">
-                Configure your keybinds for high-speed scratchpad workflows:
-              </p>
-
               {/* New Tab Shortcut */}
               <div className="flex items-center justify-between p-3 rounded-xl bg-black/10 border border-[var(--border-subtle)]">
                 <div>
                   <div className="text-xs font-semibold">New Note / Tab</div>
                   <div className="text-[11px] text-[var(--text-muted)]">Spawn a fresh blank note tab</div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => handleUpdateKeybind('newNoteKey', 'mod+n')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer ${
-                      keybinds.newNoteKey === 'mod+n'
-                        ? 'bg-[var(--accent-glow)] text-[var(--accent-color)] border border-[var(--accent-color)]/40 shadow-sm'
-                        : 'bg-[var(--kbd-bg)] text-[var(--text-muted)] border border-[var(--kbd-border)] hover:text-white'
-                    }`}
-                  >
-                    ⌘N
-                  </button>
-                  <button
-                    onClick={() => handleUpdateKeybind('newNoteKey', 'mod+t')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer ${
-                      keybinds.newNoteKey === 'mod+t'
-                        ? 'bg-[var(--accent-glow)] text-[var(--accent-color)] border border-[var(--accent-color)]/40 shadow-sm'
-                        : 'bg-[var(--kbd-bg)] text-[var(--text-muted)] border border-[var(--kbd-border)] hover:text-white'
-                    }`}
-                  >
-                    ⌘T
-                  </button>
-                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[var(--kbd-bg)] border border-[var(--kbd-border)] text-xs font-mono font-semibold text-[var(--text-primary)]">
+                  ⌘N / ⌘T
+                </span>
               </div>
 
               {/* Close Tab Shortcut */}
@@ -362,28 +342,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="text-xs font-semibold">Command Palette &amp; Search</div>
                   <div className="text-[11px] text-[var(--text-muted)]">Search notes, actions, and themes</div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => handleUpdateKeybind('openPaletteKey', 'mod+k')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer ${
-                      keybinds.openPaletteKey === 'mod+k'
-                        ? 'bg-[var(--accent-glow)] text-[var(--accent-color)] border border-[var(--accent-color)]/40 shadow-sm'
-                        : 'bg-[var(--kbd-bg)] text-[var(--text-muted)] border border-[var(--kbd-border)] hover:text-white'
-                    }`}
-                  >
-                    ⌘K
-                  </button>
-                  <button
-                    onClick={() => handleUpdateKeybind('openPaletteKey', 'mod+o')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer ${
-                      keybinds.openPaletteKey === 'mod+o'
-                        ? 'bg-[var(--accent-glow)] text-[var(--accent-color)] border border-[var(--accent-color)]/40 shadow-sm'
-                        : 'bg-[var(--kbd-bg)] text-[var(--text-muted)] border border-[var(--kbd-border)] hover:text-white'
-                    }`}
-                  >
-                    ⌘O
-                  </button>
-                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[var(--kbd-bg)] border border-[var(--kbd-border)] text-xs font-mono font-semibold text-[var(--text-primary)]">
+                  ⌘K / ⌘O
+                </span>
               </div>
 
               {/* Pin Window */}
@@ -480,7 +441,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="text-xs font-semibold">Global Window Summon (System-wide)</div>
                   <div className="text-[11px] text-[var(--text-muted)]">Summon Float over any running desktop app</div>
                 </div>
-                <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-xs font-mono font-bold text-amber-400">
+                <span className="px-2.5 py-1 rounded-lg bg-[var(--accent-glow)] border border-[var(--accent-color)] text-xs font-mono font-bold text-[var(--text-primary)]">
                   ⌥Space
                 </span>
               </div>
@@ -520,13 +481,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <ul className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs text-[var(--text-secondary)]">
                 {(Object.keys(PRO_FEATURES) as ProFeature[]).map(id => (
                   <li key={id} className="flex items-start gap-2">
-                    {isPro ? <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" /> : <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />}
+                    {isPro ? <Check className="w-3.5 h-3.5 text-[var(--accent-color)] shrink-0 mt-0.5" /> : <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />}
                     <span>{PRO_FEATURES[id].title}</span>
                   </li>
                 ))}
               </ul>
 
-              {!isPro && (
+              {!isPro && !canActivateHere() && (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Activate your key in the Mac app.{' '}
+                  <a
+                    href={DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[var(--text-primary)] underline underline-offset-2"
+                  >
+                    Download Float
+                  </a>
+                </p>
+              )}
+
+              {!isPro && canActivateHere() && (
                 <div>
                   <label className="block text-xs font-semibold mb-1.5">Already bought it? Enter the key</label>
                   <form onSubmit={handleActivateLicense} className="flex gap-2">
@@ -535,7 +510,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={licenseInput}
                       onChange={e => setLicenseInput(e.target.value)}
                       placeholder="Key from your Dodo Payments email"
-                      className="flex-1 px-3 py-2 rounded-xl bg-black/20 border border-[var(--border-subtle)] text-xs font-mono outline-none focus:border-amber-500 text-[var(--text-primary)]"
+                      className="flex-1 px-3 py-2 rounded-xl bg-black/20 border border-[var(--border-subtle)] text-xs font-mono outline-none focus:border-[var(--accent-color)] text-[var(--text-primary)]"
                     />
                     <button
                       type="submit"
@@ -549,7 +524,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               {licenseMsg && (
-                <p className={`text-xs font-mono ${licenseMsg.isError ? 'text-rose-400' : 'text-emerald-400'}`}>
+                <p
+                  role={licenseMsg.isError ? 'alert' : 'status'}
+                  className={`text-xs font-mono ${licenseMsg.isError ? 'text-[color-mix(in_srgb,#e11d48_60%,var(--text-primary))]' : 'text-[var(--text-primary)]'}`}
+                >
                   {licenseMsg.text}
                 </p>
               )}
@@ -559,7 +537,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span className="text-xs text-[var(--text-muted)]">Moving to another Mac?</span>
                   <button
                     onClick={handleDeactivate}
-                    className="text-xs text-[var(--text-secondary)] hover:text-rose-400 font-medium flex items-center gap-1 cursor-pointer"
+                    className="text-xs text-[var(--text-secondary)] hover:text-[color-mix(in_srgb,#e11d48_60%,var(--text-primary))] font-medium flex items-center gap-1 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Release licence</span>
@@ -601,14 +579,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     return (
                       <button
                         key={theme.id}
+                        aria-pressed={isActive}
                         onClick={() => {
                           haptics.playClick();
                           onSelectTheme(theme.id);
                         }}
                         className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between h-20 ${
                           isActive
-                            ? 'border-amber-500/50 bg-amber-500/10 shadow-sm'
-                            : 'border-[var(--border-subtle)] bg-black/10 hover:border-white/20'
+                            ? 'border-[var(--accent-color)] bg-[var(--accent-glow)] shadow-sm'
+                            : 'border-[var(--border-subtle)] bg-black/10 hover:border-[var(--border-highlight)]'
                         }`}
                       >
                         <div className="flex items-center justify-between w-full">
@@ -633,7 +612,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Sound & Micro-Haptics Section */}
               <div className="pt-4 border-t border-[var(--border-subtle)]">
                 <div className="flex items-center gap-1.5 mb-1">
-                  <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+                  <Volume2 className="w-3.5 h-3.5 text-[var(--accent-color)]" />
                   <h3 className="text-xs font-semibold">Sound &amp; Micro-Haptics Profile</h3>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mb-3">
@@ -651,14 +630,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         key={p.id}
                         type="button"
+                        aria-pressed={isSelected}
                         onClick={() => {
                           haptics.setProfile(p.id as SoundProfile);
-                          setSoundProfile(p.id as SoundProfile);
                         }}
                         className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                           isSelected
-                            ? 'bg-amber-500/15 border-amber-500/50 text-white shadow-sm'
-                            : 'bg-black/10 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white hover:bg-white/5'
+                            ? 'bg-[var(--accent-glow)] border-[var(--accent-color)] text-[var(--text-primary)] shadow-sm'
+                            : 'bg-black/10 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                         }`}
                       >
                         <span className="text-xs font-bold">{p.name}</span>
@@ -673,10 +652,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="pt-4 border-t border-[var(--border-subtle)]">
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-1.5">
-                    <Type className="w-3.5 h-3.5 text-amber-400" />
+                    <Type className="w-3.5 h-3.5 text-[var(--accent-color)]" />
                     <h3 className="text-xs font-semibold">Text Size</h3>
                   </div>
-                  <span className="font-mono text-xs font-bold text-amber-400">{textSize}px</span>
+                  <span className="font-mono text-xs font-bold text-[var(--accent-color)]">{textSize}px</span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mb-3">
                   Size of note text. Headings and code scale with it. ⌘+ and ⌘− work anywhere.
@@ -689,7 +668,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     step="1"
                     value={Math.max(0, TEXT_SIZES.findIndex(s => s === textSize))}
                     onChange={e => onChangeTextSize?.(TEXT_SIZES[parseInt(e.target.value, 10)])}
-                    className="flex-1 accent-amber-500 cursor-pointer"
+                    aria-label="Text size"
+                    aria-valuetext={`${textSize}px`}
+                    className="flex-1 accent-[var(--accent-color)] cursor-pointer"
                   />
                 </div>
                 <div className="grid grid-cols-4 gap-2">
@@ -702,14 +683,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       key={preset.val}
                       type="button"
+                      aria-pressed={textSize === preset.val}
                       onClick={() => {
                         haptics.playClick();
                         onChangeTextSize?.(preset.val);
                       }}
                       className={`py-1.5 px-2 rounded-lg text-[11px] font-mono border transition-all cursor-pointer text-center ${
                         textSize === preset.val
-                          ? 'bg-amber-500/15 border-amber-500/50 text-amber-300 font-bold'
-                          : 'bg-black/10 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                          ? 'bg-[var(--accent-glow)] border-[var(--accent-color)] text-[var(--text-primary)] font-bold'
+                          : 'bg-black/10 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {preset.label} · {preset.val}
@@ -722,10 +704,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="pt-4 border-t border-[var(--border-subtle)]">
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-1.5">
-                    <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                    <Eye className="w-3.5 h-3.5 text-[var(--accent-color)]" />
                     <h3 className="text-xs font-semibold">Ghost Mode Transparency</h3>
                   </div>
-                  <span className="font-mono text-xs font-bold text-cyan-400">
+                  <span className="font-mono text-xs font-bold text-[var(--accent-color)]">
                     {Math.round(opacity * 100)}%
                   </span>
                 </div>
@@ -743,7 +725,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const val = parseInt(e.target.value, 10) / 100;
                       onChangeOpacity?.(val);
                     }}
-                    className="flex-1 accent-amber-500 cursor-pointer"
+                    aria-label="Window opacity"
+                    aria-valuetext={`${Math.round(opacity * 100)}%`}
+                    className="flex-1 accent-[var(--accent-color)] cursor-pointer"
                   />
                 </div>
                 <div className="grid grid-cols-4 gap-2">
@@ -756,14 +740,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       key={preset.val}
                       type="button"
+                      aria-pressed={Math.abs(opacity - preset.val) < 0.03}
                       onClick={() => {
                         haptics.playClick();
                         onChangeOpacity?.(preset.val);
                       }}
                       className={`py-1.5 px-2 rounded-lg text-[11px] font-mono border transition-all cursor-pointer text-center ${
                         Math.abs(opacity - preset.val) < 0.03
-                          ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300 font-bold'
-                          : 'bg-black/10 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
+                          ? 'bg-[var(--accent-glow)] border-[var(--accent-color)] text-[var(--text-primary)] font-bold'
+                          : 'bg-black/10 border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {preset.label}

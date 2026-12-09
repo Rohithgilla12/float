@@ -18,15 +18,14 @@ window.set_always_on_top(true)?;
 - [ ] Check keyboard shortcuts in Settings (⌘,)
 - [ ] Edit this note in another app and watch it update here
 - [ ] Press ⌘K to search your notes and see everything Float can do
-`,
-  `# Shortcuts
 
-- **Shortcut Keybinds:**
-  - ⌥Space: Toggle Float Window
-  - ⌘N / ⌘T: New Note Tab
-  - ⌘W: Close Current Tab (the file stays in your folder)
-  - ⌘K / ⌘O: Search Notes / Palette
-  - ⌘,: Settings & Keybinds
-  - ⌥P: Pin / Always on Top
+## Shortcuts
+
+- ⌥Space: Toggle Float Window
+- ⌘N / ⌘T: New Note Tab
+- ⌘W: Close Current Tab (the file stays in your folder)
+- ⌘K / ⌘O: Search Notes / Palette
+- ⌘,: Settings & Keybinds
+- ⌥P: Pin / Always on Top
 `,
 ];

@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Note } from '../types/note';
 import { readLegacy } from '../sync/legacy';
 import { Library, LibraryEvent, LibraryNote, SESSION_KEY } from '../sync/library';
-import { titleOf } from '../sync/names';
-import { tauriDisk } from '../sync/tauriDisk';
+import { storeDisk, StoredFiles } from '../sync/memoryDisk';
+import { normaliseDir, titleOf } from '../sync/names';
+import { createPoller } from '../sync/poller';
+import { createRecovery, Recovery } from '../sync/recovery';
+import { tauriDisk, tauriRecovery } from '../sync/tauriDisk';
 import { webDisk } from '../sync/webDisk';
 import { WELCOME_NOTES } from '../sync/welcome';
-import { initStorageDirectory, isTauri, saveStoredSettings } from '../utils/storage';
+import { isTauri, resolveStorageDirectory, saveStoredSettings } from '../utils/storage';
 
 export type { LibraryEvent, LibraryNote };
 
@@ -26,14 +29,43 @@ function getLibrary(): Library {
   return library;
 }
 
+let recovery: Recovery | null = null;
+
+/**
+ * Saves the notes. In the app, text the folder will not take is also copied to the app's own data
+ * folder, so a quit or an update relaunch that follows cannot throw it away.
+ */
+function flushKeepingUnsaved(lib: Library): Promise<void> {
+  if (!isTauri || lib !== library) return lib.flush();
+  recovery ??= createRecovery(lib, tauriRecovery);
+  return recovery.flush();
+}
+
+let demoLibrary: Library | null = null;
+
+/** The landing page's demo keeps its notes in memory, so typing in it never touches the notes of the web app or its settings. */
+function getDemoLibrary(): Library {
+  if (!demoLibrary) {
+    const files: StoredFiles = {};
+    const values = new Map<string, string>();
+    demoLibrary = new Library({
+      openDisk: () => storeDisk({ load: () => files, save: () => {} }, Date.now),
+      storage: { getItem: key => values.get(key) ?? null, setItem: (key, value) => void values.set(key, value) },
+      welcome: WELCOME_NOTES,
+      legacy: () => null,
+    });
+  }
+  return demoLibrary;
+}
+
 /**
  * What to draw until the folder has been read. On a first run that is the welcome notes, which are
  * exactly what the load is about to create, so the landing page prerender and the first paint show
  * a real note. Otherwise it is nothing: old notes kept in localStorage may be stale by now.
  */
-function previewNotes(): Note[] {
+function previewNotes(demo: boolean): Note[] {
   try {
-    if (localStorage.getItem(SESSION_KEY) || readLegacy(localStorage)) return [];
+    if (!demo && (localStorage.getItem(SESSION_KEY) || readLegacy(localStorage))) return [];
   } catch {
     return [];
   }
@@ -58,41 +90,89 @@ async function isWindowVisible(): Promise<boolean> {
   }
 }
 
-export function useNotes(onSyncEvent?: (event: LibraryEvent) => void) {
-  const lib = getLibrary();
+/**
+ * Quitting waits for this: the app asks, the unsaved text is written, and only then does it exit.
+ * Without it the last 300 ms of typing would still be waiting for the write debounce.
+ */
+function flushBeforeQuit(lib: Library): () => void {
+  let stopped = false;
+  let unlisten = () => {};
+  void (async () => {
+    const [{ listen }, { invoke }] = await Promise.all([import('@tauri-apps/api/event'), import('@tauri-apps/api/core')]);
+    const stop = await listen('quit-requested', async () => {
+      await flushKeepingUnsaved(lib);
+      await invoke('finish_quit');
+    });
+    if (stopped) stop();
+    else unlisten = stop;
+  })().catch(err => console.error('Could not listen for quit:', err));
+  return () => {
+    stopped = true;
+    unlisten();
+  };
+}
+
+interface UseNotesOptions {
+  /** True for the demo embedded in the landing page, which must not read or change the visitor's stored notes. */
+  demo?: boolean;
+}
+
+export function useNotes(onSyncEvent?: (event: LibraryEvent) => void, { demo = false }: UseNotesOptions = {}) {
+  const lib = demo ? getDemoLibrary() : getLibrary();
   const snapshot = useSyncExternalStore(lib.subscribe, lib.getSnapshot, lib.getSnapshot);
+
+  const [startError, setStartError] = useState<string | null>(null);
 
   const onSyncEventRef = useRef(onSyncEvent);
   onSyncEventRef.current = onSyncEvent;
 
   useEffect(() => {
     const stopEvents = lib.onEvent(event => onSyncEventRef.current?.(event));
-    void initStorageDirectory().then(dir => lib.start(dir));
-
-    const sync = () => void lib.sync();
-    const flush = () => void lib.flush();
-    const flushWhenHidden = () => {
-      if (document.visibilityState === 'hidden') flush();
+    if (demo) {
+      void lib.start('demo');
+      return stopEvents;
+    }
+    // Until the folder has loaded, every sync works out the folder again, which also retries creating the default one.
+    const sync = async () => {
+      if (lib.getSnapshot().loaded) return lib.sync();
+      const { dir, error } = await resolveStorageDirectory();
+      setStartError(error);
+      // Only a failed lookup leaves the unexpanded "~" path. The library keeps its first folder, so it must not get that one.
+      if (!isTauri || !dir.startsWith('~')) await lib.start(dir);
     };
-    window.addEventListener('focus', sync);
+    void sync();
+    // Loads the recovery copy, so text kept by the last run is put back once the folder has loaded.
+    void flushKeepingUnsaved(lib);
+
+    const poller = createPoller({ intervalMs: SYNC_INTERVAL_MS, visible: isWindowVisible, task: () => void sync() });
+    const syncAndPoll = () => {
+      void sync();
+      poller.start();
+    };
+    const flush = () => void flushKeepingUnsaved(lib);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush();
+      else syncAndPoll();
+    };
+    window.addEventListener('focus', syncAndPoll);
     window.addEventListener('blur', flush);
     window.addEventListener('beforeunload', flush);
-    document.addEventListener('visibilitychange', flushWhenHidden);
-    const timer = setInterval(async () => {
-      if (await isWindowVisible()) sync();
-    }, SYNC_INTERVAL_MS);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    poller.start();
+    const stopQuitListener = isTauri ? flushBeforeQuit(lib) : () => {};
 
     return () => {
       stopEvents();
-      window.removeEventListener('focus', sync);
+      window.removeEventListener('focus', syncAndPoll);
       window.removeEventListener('blur', flush);
       window.removeEventListener('beforeunload', flush);
-      document.removeEventListener('visibilitychange', flushWhenHidden);
-      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      poller.stop();
+      stopQuitListener();
     };
-  }, [lib]);
+  }, [lib, demo]);
 
-  const preview = useMemo(previewNotes, []);
+  const preview = useMemo(() => previewNotes(demo), [demo]);
   const ready = snapshot.loaded && snapshot.tabs.length > 0;
 
   const notes = useMemo<Note[]>(
@@ -142,13 +222,13 @@ export function useNotes(onSyncEvent?: (event: LibraryEvent) => void) {
   const switchFolder = useCallback(
     async (dir: string) => {
       const switched = await lib.switchFolder(dir);
-      if (switched) saveStoredSettings({ notesDir: dir });
+      if (switched && !demo) saveStoredSettings({ notesDir: normaliseDir(dir) });
       return switched;
     },
-    [lib]
+    [lib, demo]
   );
 
-  const flushNotes = useCallback(() => lib.flush(), [lib]);
+  const flushNotes = useCallback(() => flushKeepingUnsaved(lib), [lib]);
 
   return {
     notes,
@@ -157,6 +237,10 @@ export function useNotes(onSyncEvent?: (event: LibraryEvent) => void) {
     activeNoteId,
     /** False until the folder has been read. The notes shown before that are a preview and cannot be edited. */
     ready,
+    /** True while some text could not be written to the notes folder. It is only in memory until a later save succeeds. */
+    unsaved: snapshot.unsaved,
+    /** Why the notes folder could not be opened at startup: its path and the system's message. null once a folder has loaded. */
+    folderError: snapshot.loaded ? null : (startError ?? snapshot.loadError),
     setActiveNoteId,
     updateActiveNoteContent,
     createNote,

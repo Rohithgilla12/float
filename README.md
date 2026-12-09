@@ -9,7 +9,7 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
 
 **[Download for macOS](https://github.com/Rohithgilla12/float/releases/latest)** · [Website](https://float.gilla.fun) · [15s film](https://float.gilla.fun/float-intro.mp4)
 
-<sub>Free and MIT licensed · Universal binary, signed and notarised · macOS 11 or later · 🖤 <b>Black Friday Deal:</b> <a href="https://float.gilla.fun/#pricing">Pro is 40% off ($2.99)</a> with code <code>BF26FLOAT</code></sub>
+<sub>Free and MIT licensed · Universal binary, signed and notarised · macOS 11 or later</sub>
 
 <br/>
 
@@ -24,14 +24,14 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
 - **Desktop Floating & Pinning**: 
   - Borderless translucent floating glass panel.
   - Toggleable **"Always on Top"** desktop pinning (`⌥P`), keeping your scratchpad floating above full-screen editors, Figma, or browsers.
-  - Multi-workspace ubiquity on macOS (`set_visible_on_all_workspaces(true)`).
+  - Shows on every Space, including over full-screen apps.
   - Smooth window dragging via `data-tauri-drag-region`.
 - **Global Hotkey Summoning**:
   - Press `⌥ + Space` (Option+Space or Alt+Space) anywhere on your system to instantly summon or dismiss your floating scratchpad.
 - **Unified Live WYSIWYG Editor**:
   - Always in rendered preview mode—zero clunky "edit vs preview" toggle.
   - Interactive clickable checkboxes with fluid spring tick and strikethrough.
-  - Auto-formatting as you type (`# `, `## `, `### `, `[] `, `- `, `> `).
+  - Markdown renders as you type (`# `, `## `, `### `, `- [ ] `, `- `, `> `).
 - **Your Notes Folder Is the Source of Truth (`.md`)**:
   - Every `.md` file in `~/Documents/Float` (or the folder you choose) is a note, and each note is one file. Float keeps no other copy.
   - Pure raw Markdown with no front matter and no sidecar files, readable directly by Obsidian, VS Code, iA Writer, or Finder with zero lock-in.
@@ -40,17 +40,18 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
   - Search every note in the folder from `⌘K`, open or closed.
   - Native macOS folder picker in Settings. Changing the folder shows the notes already in it and leaves the old folder untouched.
 - **Instant Slash Commands (`/`)**:
-  - Type `/` anywhere to reveal the fuzzy-searchable command menu.
-  - Insert `/todo`, `/h1`..`/h3`, `/code`, `/callout`, `/quote`, `/bullet`, `/divider`, `/timestamp`.
+  - Type `/` at the start of a line or after a space to open the command menu. Commands whose name starts with what you type come first, then names that contain it, then descriptions.
+  - Insert `/todo`, `/h1`..`/h3`, `/code`, `/callout`, `/quote`, `/bullet`, `/divider`, `/timestamp` (the current time), `/calc`, `/table`.
+  - `⌘↵` ticks or unticks the to-do on the current line.
 - **Sensory Polish & Tactile Haptics**:
   - **Synthesized Web Audio Micro-Haptics:** Real-time tactile mechanical clicks for task checks, key presses, and shortcuts via `AudioContext`.
   - **Sub-Pixel Specular Glass Shader:** Real-time cursor coordinates track along the 1px border, casting a specular light sheen.
   - **Task Particle Bursts:** 60 FPS micro sparkles radiate when completing checklist items.
   - **Fluid Morphing Palette:** The `⌘K` command sheet springs smoothly from the trigger origin.
-- **Settings & Shortcut Customization (`⌘,`)**:
+- **Settings (`⌘,`)**:
   - Dedicated Settings modal with 4 intuitive panels:
     - **Storage & Files**: Choose your notes folder and reveal it in Finder.
-    - **Shortcuts**: View and customize keyboard shortcuts for note lifecycle.
+    - **Shortcuts**: View keyboard shortcuts.
     - **License & Pro**: Manage Float Pro lifetime license via Dodo Payments.
     - **Appearance**: One-click theme switching with live preview chips.
 - **Multi-Theme Engine with First-Class Light Mode ☀️**:
@@ -74,7 +75,7 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
 | Shortcut | Action |
 | :--- | :--- |
 | `⌥ + Space` | Summon / Dismiss Floating Note anywhere on system |
-| `⌘,` | Open Settings & Keybinds Modal |
+| `⌘,` | Open Settings |
 | `⌘N` / `⌘T` | Create a New Note Tab |
 | `⌘W` | Close Active Tab (the file stays in the folder) |
 | `⌘[` / `⌘]` | Switch to Previous / Next Note Tab |
@@ -82,29 +83,35 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
 | `⌘K` / `⌘O` | Open Command Palette: run actions and search all notes |
 | `⌥P` | Toggle Pin on Desktop (Always on Top) |
 | `/` | Trigger Slash Command Menu |
-| `⌘C` | Copy Note Markdown to Clipboard |
-| `⌘E` | Export Note to `.md` File |
+| `⌘↵` | Tick or untick the to-do on the current line |
+| `⌘⇧E` | Export Note as an Image Card |
+| `⌘⇧F` | Toggle Zen Mode |
+| `⌥[` / `⌥]` | Ghost Mode: Lower / Raise Window Opacity (on layouts where these keys type “ and ‘, such as US; elsewhere use Ghost mode in `⌘K`) |
+| `⌘+` / `⌘−` / `⌘0` | Larger / Smaller / Reset Text Size |
 | `Esc` | Dismiss open menus / popovers, or hide window |
 
 ---
 
 ## 🛠️ Development & Building
 
-Float is built with Tauri v2 (Rust), React, TypeScript, and Tailwind CSS.
+Float is built with Tauri v2 (Rust), React, CodeMirror 6, TypeScript, and Tailwind CSS. Development is macOS only.
 
 ### Prerequisites
-- Node.js (v18+)
-- Rust & Cargo (1.80+)
+- macOS with the Xcode Command Line Tools
+- Node.js 20+
+- Rust 1.92+ (the `rust-version` in `src-tauri/Cargo.toml`)
 
 ### Start Desktop App in Development
 ```bash
 npm run tauri dev
 ```
 
-### Build Production Desktop Binary (.dmg / .app)
+### Build an Unsigned Desktop Binary (.dmg / .app)
 ```bash
-npm run tauri build
+npm run tauri build -- --no-sign
 ```
+
+A signed build also needs `TAURI_SIGNING_PRIVATE_KEY` and the `APPLE_*` variables. See [`MONETIZATION_AND_SIGNING.md`](MONETIZATION_AND_SIGNING.md).
 
 ---
 
@@ -115,7 +122,7 @@ npm run tauri build
 - The free app has the full editor, the global hotkey, and pinning, with 3 note tabs and two themes (Obsidian HUD and Catppuccin Latte).
 - **Float Pro** ($4.99 once, via **Dodo Payments**) unlocks all six themes, unlimited note tabs, image cards, ghost mode, zen mode, and a custom notes folder.
 
-See [`MONETIZATION_AND_SIGNING.md`](MONETIZATION_AND_SIGNING.md) for the complete Apple signing, notarization, and Dodo Payments integration guide.
+See [`MONETIZATION_AND_SIGNING.md`](MONETIZATION_AND_SIGNING.md) for signing, notarisation, releases, and Dodo Payments.
 
 ---
 

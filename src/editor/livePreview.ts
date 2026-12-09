@@ -20,6 +20,8 @@ interface Preview {
   decorations: DecorationSet;
   /** Start of a line to the end of its hidden block marker (`# `, `- `, `- [ ] `, `> `). */
   prefixes: Map<number, number>;
+  /** From/to pairs of every range whose markers show while the selection touches it. */
+  reveals: number[];
 }
 
 const CALLOUT_PREFIX = /^>\s*(?:💡\s*\*\*Note:\*\*\s*|\[![A-Za-z]+\]\s*)/;
@@ -71,9 +73,19 @@ class CheckboxWidget extends WidgetType {
     const box = slot.appendChild(document.createElement('span'));
     box.className = this.checked ? 'fl-check fl-check-on' : 'fl-check';
     box.setAttribute('role', 'checkbox');
+    // A fixed name: one that quoted the line would rebuild the widget on every keystroke in it.
+    box.setAttribute('aria-label', 'Task');
     box.setAttribute('aria-checked', String(this.checked));
     box.appendChild(icon(['M20 6 9 17l-5-5'], 'fl-check-tick'));
     return slot;
+  }
+  // Keeps the same element when the box is ticked, so its CSS transitions run.
+  updateDOM(dom: HTMLElement): boolean {
+    const box = dom.querySelector('.fl-check');
+    if (!box) return false;
+    box.classList.toggle('fl-check-on', this.checked);
+    box.setAttribute('aria-checked', String(this.checked));
+    return true;
   }
   eq(other: CheckboxWidget): boolean {
     return other.checked === this.checked;
@@ -157,8 +169,12 @@ function build(state: EditorState, focused: boolean): Preview {
   const selection = state.selection.main;
   const ranges: Range<Decoration>[] = [];
   const prefixes = new Map<number, number>();
+  const reveals: number[] = [];
 
-  const touched = (from: number, to: number) => focused && selection.from <= to && selection.to >= from;
+  const touched = (from: number, to: number) => {
+    reveals.push(from, to);
+    return focused && selection.from <= to && selection.to >= from;
+  };
   const hide = (from: number, to: number, decoration = hidden) => {
     if (to > from) ranges.push(decoration.range(from, to));
   };
@@ -276,21 +292,38 @@ function build(state: EditorState, focused: boolean): Preview {
     },
   });
 
-  return { decorations: Decoration.set(ranges, true), prefixes };
+  return { decorations: Decoration.set(ranges, true), prefixes, reveals };
 }
 
-const setFocused = StateEffect.define<boolean>();
+/**
+ * Tells the preview whether the editor has focus. CodeMirror reports focus changes by itself, but
+ * not after `view.setState`, where the new state starts unfocused while the view keeps its focus.
+ */
+export const previewFocus = StateEffect.define<boolean>();
+
+/** Whether moving the selection changes which ranges show their markers. */
+function revealsDiffer(reveals: number[], before: { from: number; to: number }, after: { from: number; to: number }) {
+  for (let i = 0; i < reveals.length; i += 2) {
+    const from = reveals[i];
+    const to = reveals[i + 1];
+    if ((before.from <= to && before.to >= from) !== (after.from <= to && after.to >= from)) return true;
+  }
+  return false;
+}
 
 const previewField = StateField.define<{ focused: boolean; preview: Preview }>({
   create: state => ({ focused: false, preview: build(state, false) }),
   update(value, tr) {
     let focused = value.focused;
-    for (const effect of tr.effects) if (effect.is(setFocused)) focused = effect.value;
+    for (const effect of tr.effects) if (effect.is(previewFocus)) focused = effect.value;
+    const sameText =
+      !tr.docChanged && focused === value.focused && syntaxTree(tr.state) === syntaxTree(tr.startState);
+    // A caret move redraws only when it enters or leaves a range that shows its markers.
     const unchanged =
-      !tr.docChanged &&
-      !tr.selection &&
-      focused === value.focused &&
-      syntaxTree(tr.state) === syntaxTree(tr.startState);
+      sameText &&
+      (!tr.selection ||
+        !focused ||
+        !revealsDiffer(value.preview.reveals, tr.startState.selection.main, tr.state.selection.main));
     return unchanged ? value : { focused, preview: build(tr.state, focused) };
   },
   provide: field => EditorView.decorations.from(field, value => value.preview.decorations),
@@ -337,5 +370,5 @@ export const livePreview: Extension = [
   previewField,
   skipHiddenPrefix,
   removePrefixOnBackspace,
-  EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
+  EditorView.focusChangeEffect.of((_, focusing) => previewFocus.of(focusing)),
 ];

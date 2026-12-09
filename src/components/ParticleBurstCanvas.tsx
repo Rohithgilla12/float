@@ -4,6 +4,17 @@ export interface ParticleCanvasHandle {
   burst: (x: number, y: number, colors?: string[]) => void;
 }
 
+// Sized at burst time rather than on resize, so moving between a Retina and a 1x display is also covered.
+function fitToDisplay(canvas: HTMLCanvasElement) {
+  const dpr = window.devicePixelRatio || 1;
+  const width = Math.round(canvas.clientWidth * dpr);
+  const height = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width === width && canvas.height === height) return;
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d')?.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
 export const ParticleBurstCanvas = forwardRef<ParticleCanvasHandle>((_, ref) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const particlesRef = useRef<
@@ -24,6 +35,8 @@ export const ParticleBurstCanvas = forwardRef<ParticleCanvasHandle>((_, ref) => 
     burst: (clientX: number, clientY: number, colors = ['#FF6363', '#F59E0B', '#38BDF8', '#CBA6F7']) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      fitToDisplay(canvas);
 
       const rect = canvas.getBoundingClientRect();
       const originX = clientX - rect.left;
@@ -57,7 +70,7 @@ export const ParticleBurstCanvas = forwardRef<ParticleCanvasHandle>((_, ref) => 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
     let alive = false;
 
     particlesRef.current.forEach(p => {
@@ -83,24 +96,13 @@ export const ParticleBurstCanvas = forwardRef<ParticleCanvasHandle>((_, ref) => 
     if (alive) {
       animFrameId.current = requestAnimationFrame(loop);
     } else {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
       animFrameId.current = null;
     }
   };
 
   useEffect(() => {
-    const handleResize = () => {
-      const canvas = canvasRef.current;
-      if (canvas && canvas.parentElement) {
-        canvas.width = canvas.parentElement.clientWidth;
-        canvas.height = canvas.parentElement.clientHeight;
-      }
-    };
-
-    handleResize();
-    window.addEventListener('resize', handleResize);
     return () => {
-      window.removeEventListener('resize', handleResize);
       if (animFrameId.current) cancelAnimationFrame(animFrameId.current);
     };
   }, []);

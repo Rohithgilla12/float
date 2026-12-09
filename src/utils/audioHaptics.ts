@@ -1,38 +1,57 @@
 // Float Web Audio Micro-Haptics Engine
 // Pure synthetic audio - 0 audio assets, 0ms network latency
 
+import { useSyncExternalStore } from 'react';
+
 export type SoundProfile = 'thock' | 'crisp' | 'bubble' | 'silent';
 
 const SOUND_PROFILE_KEY = 'float_sound_profile';
 
 class AudioHapticsEngine {
   private ctx: AudioContext | null = null;
-  public enabled: boolean = true;
+  private listeners = new Set<() => void>();
   public profile: SoundProfile = 'thock';
+  // What the palette's "Turn sounds on" brings back.
+  private lastAudible: Exclude<SoundProfile, 'silent'> = 'thock';
 
   constructor() {
     try {
       const saved = localStorage.getItem(SOUND_PROFILE_KEY) as SoundProfile | null;
       if (saved && ['thock', 'crisp', 'bubble', 'silent'].includes(saved)) {
         this.profile = saved;
-        this.enabled = saved !== 'silent';
+        if (saved !== 'silent') this.lastAudible = saved;
       }
     } catch {}
   }
 
+  public get enabled(): boolean {
+    return this.profile !== 'silent';
+  }
+
+  public subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
   public setProfile(newProfile: SoundProfile): void {
     this.profile = newProfile;
-    this.enabled = newProfile !== 'silent';
+    if (newProfile !== 'silent') this.lastAudible = newProfile;
     try {
       localStorage.setItem(SOUND_PROFILE_KEY, newProfile);
     } catch {}
+    this.listeners.forEach(listener => listener());
     if (this.enabled) {
       this.playCheck();
     }
   }
 
+  public toggleSounds(): SoundProfile {
+    this.setProfile(this.enabled ? 'silent' : this.lastAudible);
+    return this.profile;
+  }
+
   private getContext(): AudioContext | null {
-    if (!this.enabled || this.profile === 'silent') return null;
+    if (!this.enabled) return null;
     try {
       if (!this.ctx) {
         const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -194,20 +213,11 @@ class AudioHapticsEngine {
       }
     } catch {}
   }
-
-  public toggle(): boolean {
-    this.enabled = !this.enabled;
-    if (this.enabled) {
-      this.profile = 'thock';
-      this.playCheck();
-    } else {
-      this.profile = 'silent';
-    }
-    try {
-      localStorage.setItem(SOUND_PROFILE_KEY, this.profile);
-    } catch {}
-    return this.enabled;
-  }
 }
 
 export const haptics = new AudioHapticsEngine();
+
+export function useSoundProfile(): SoundProfile {
+  const read = () => haptics.profile;
+  return useSyncExternalStore(haptics.subscribe, read, read);
+}

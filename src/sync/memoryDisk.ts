@@ -1,4 +1,4 @@
-import { Disk, DiskText, FileStamp, NoteName, sameStamp } from './types';
+import { Disk, DiskEntry, DiskText, FileStamp, NoteName, sameStamp, SkipReason } from './types';
 
 export interface StoredFile {
   content: string;
@@ -43,19 +43,22 @@ export function storeDisk(store: FileStore, clock: () => number): Disk {
       if (!matches) return { ok: false, disk: current ? textOf(current) : null };
       return { ok: true, stamp: stampOf(put(files, name, content)) };
     },
-    async rename(from, to) {
+    async rename(from, to, expected) {
       const files = store.load();
       const file = files[from];
       if (!file) throw new Error(`${from} does not exist`);
-      if (from === to) return stampOf(file);
+      if (!sameStamp(stampOf(file), expected)) throw new Error(`${from} changed on disk`);
+      if (from === to) return;
       if (files[to]) throw new Error(`${to} already exists`);
       delete files[from];
       files[to] = file;
       store.save(files);
-      return stampOf(file);
     },
-    async trash(name) {
+    async trash(name, expected) {
       const files = store.load();
+      const file = files[name];
+      if (!file) return;
+      if (!sameStamp(stampOf(file), expected)) throw new Error(`${name} changed on disk`);
       delete files[name];
       store.save(files);
     },
@@ -71,12 +74,19 @@ export interface MemoryDisk extends Disk {
   externalRename(from: NoteName, to: NoteName): void;
   /** Changes the mtime and keeps the text, as a sync client or `touch` does. */
   touch(name: NoteName): void;
+  /** Makes the file one the scan reports but does not read, as a file that is not UTF-8 is. An external write undoes it. */
+  skip(name: NoteName, reason: SkipReason): void;
   /** While true every operation rejects, as an unmounted or read-only folder does. */
   failing: boolean;
   trashed: NoteName[];
 }
 
-export function memoryDisk(initial: Record<NoteName, string> = {}): MemoryDisk {
+export interface MemoryDiskOptions {
+  /** Files longer than this are skipped by the scan unless the caller tracks them, as the real folder does. */
+  maxBytes?: number;
+}
+
+export function memoryDisk(initial: Record<NoteName, string> = {}, { maxBytes = Infinity }: MemoryDiskOptions = {}): MemoryDisk {
   let tick = 1000;
   const clock = () => ++tick;
   const files: StoredFiles = {};
@@ -89,18 +99,31 @@ export function memoryDisk(initial: Record<NoteName, string> = {}): MemoryDisk {
       return op(...args);
     };
 
+  const skipped = new Map<NoteName, SkipReason>();
+  const scan: Disk['scan'] = async known =>
+    (await inner.scan(known)).map((entry): DiskEntry => {
+      const reason = skipped.get(entry.name) ?? (entry.stamp.size > maxBytes && !(entry.name in known) ? 'tooLarge' : undefined);
+      return reason ? { ...entry, content: null, skipped: reason } : entry;
+    });
+  const write: Disk['write'] = async (name, content, expected) => {
+    if (!skipped.has(name)) return inner.write(name, content, expected);
+    if (expected === null) return { ok: false, disk: null };
+    throw new Error(`${name} is not text`);
+  };
+
   const disk: MemoryDisk = {
-    scan: guard(inner.scan),
-    write: guard(inner.write),
+    scan: guard(scan),
+    write: guard(write),
     rename: guard(inner.rename),
-    trash: guard(async name => {
-      await inner.trash(name);
+    trash: guard(async (name, expected) => {
+      await inner.trash(name, expected);
       disk.trashed.push(name);
     }),
     read: name => files[name]?.content,
     names: () => Object.keys(files).sort(),
     externalWrite(name, content) {
       files[name] = { content, mtimeMs: clock() };
+      skipped.delete(name);
     },
     externalDelete(name) {
       delete files[name];
@@ -111,6 +134,9 @@ export function memoryDisk(initial: Record<NoteName, string> = {}): MemoryDisk {
     },
     touch(name) {
       files[name] = { ...files[name], mtimeMs: clock() };
+    },
+    skip(name, reason) {
+      skipped.set(name, reason);
     },
     failing: false,
     trashed: [],

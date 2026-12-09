@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Sparkles, ExternalLink, Key, CheckCircle2, AlertCircle, RefreshCw, LogOut, Lock } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Sparkles, ExternalLink, Key, CheckCircle2, AlertCircle, RefreshCw, LogOut, Lock, Download } from 'lucide-react';
 import {
   LicenseStatus,
   ProFeature,
@@ -7,13 +7,13 @@ import {
   PRO_PRICE,
   FREE_LICENSE,
   activateDodoLicense,
+  canActivateHere,
   deactivateDodoLicense,
   openExternalLink,
   DODO_CHECKOUT_URL,
+  DOWNLOAD_URL,
 } from '../utils/license';
 import { haptics } from '../utils/audioHaptics';
-import { useLiveSale } from '../hooks/useLiveSale';
-import { CopyCodeButton } from './CopyCodeButton';
 
 interface LicenseModalProps {
   isOpen: boolean;
@@ -38,17 +38,14 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
 }) => {
   const [licenseInput, setLicenseInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const sale = useLiveSale();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isOpen) {
       setLicenseInput('');
       setErrorMsg(null);
       setSuccessMsg(null);
-      setTimeout(() => inputRef.current?.focus(), 80);
     }
   }, [isOpen]);
 
@@ -80,37 +77,58 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
     if (!confirm('Release the licence from this Mac? You can activate it again later.')) return;
     haptics.playClick();
     setLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
     const result = await deactivateDodoLicense();
     setLoading(false);
-    onLicenseChanged(FREE_LICENSE);
-    setSuccessMsg(result.message);
+    if (result.success) {
+      onLicenseChanged(FREE_LICENSE);
+      setSuccessMsg(result.message);
+    } else {
+      setErrorMsg(result.message);
+    }
   };
 
   const locked = lockedFeature ? PRO_FEATURES[lockedFeature] : null;
+  const canActivate = canActivateHere();
+
+  const errorBox = errorMsg && (
+    <div role="alert" className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] flex items-center gap-2">
+      <AlertCircle className="w-4 h-4 shrink-0" />
+      <span>{errorMsg}</span>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 animate-fadeIn">
       <div className="absolute inset-0" onClick={onClose} />
 
-      <div className="relative w-full max-w-md rounded-2xl bg-[var(--bg-window-solid)] border border-[var(--border-highlight)] shadow-2xl overflow-hidden flex flex-col z-10 text-[var(--text-primary)]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="license-modal-title"
+        className="relative w-full max-w-md rounded-2xl bg-[var(--bg-window-solid)] border border-[var(--border-highlight)] shadow-2xl overflow-hidden flex flex-col z-10 text-[var(--text-primary)]"
+      >
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-surface)]">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-amber-400 flex items-center justify-center text-black">
               {locked ? <Lock className="w-4 h-4" /> : <Sparkles className="w-4 h-4 fill-current" />}
             </div>
             <div>
-              <h3 className="font-semibold text-sm">{locked ? `${locked.title} is a Pro feature` : 'Float Pro'}</h3>
+              <h3 id="license-modal-title" className="font-semibold text-sm">{locked ? `${locked.title} is a Pro feature` : 'Float Pro'}</h3>
               <p className="text-[11px] text-[var(--text-muted)]">
-                {licenseStatus.isPro ? 'Licensed on this Mac' : sale ? `$2.99 once (${sale.percentOff}% off). No subscription.` : `${PRO_PRICE} once. No subscription.`}
+                {licenseStatus.isPro ? 'Licensed on this Mac' : `${PRO_PRICE} once. No subscription.`}
               </p>
             </div>
           </div>
-          <kbd
+          <button
+            type="button"
             onClick={onClose}
+            aria-label="Close"
             className="px-2 py-0.5 rounded bg-[var(--kbd-bg)] border border-[var(--kbd-border)] text-[10px] font-mono text-[var(--text-muted)] cursor-pointer hover:bg-[var(--bg-surface-hover)]"
           >
             ESC
-          </kbd>
+          </button>
         </div>
 
         <div className="p-5 space-y-4 text-xs">
@@ -137,7 +155,8 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                 )}
               </div>
 
-              {successMsg && <p className="text-emerald-400 text-[11px]">{successMsg}</p>}
+              {successMsg && <p role="status" className="text-emerald-400 text-[11px]">{successMsg}</p>}
+              {errorBox}
 
               <div className="pt-1 flex items-center justify-between">
                 <button
@@ -152,7 +171,8 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-1.5 rounded-lg bg-[var(--accent-color)] text-white font-medium hover:opacity-90"
+                  autoFocus
+                  className="px-4 py-1.5 rounded-lg bg-[var(--accent-color)] text-[var(--accent-fg)] font-medium hover:opacity-90"
                 >
                   Done
                 </button>
@@ -174,77 +194,81 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                 ))}
               </ul>
 
-              {sale && (
-                <div className="p-2.5 rounded-xl bg-amber-400/10 border border-amber-500/25 flex items-center justify-between gap-2">
-                  <div className="text-[11px] text-amber-200">
-                    <span className="font-semibold text-amber-300">Black Friday:</span> Use code at checkout:
-                  </div>
-                  <CopyCodeButton code={sale.code} placement="in-app-modal" />
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={() => {
                   haptics.playClick();
                   openExternalLink(DODO_CHECKOUT_URL);
                 }}
+                autoFocus={!canActivate}
                 className="w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-semibold flex items-center justify-center gap-2 transition-colors active:scale-[0.99]"
               >
-                <span>{sale ? `Get Float Pro for $2.99 (${sale.percentOff}% off)` : `Get Float Pro for ${PRO_PRICE}`}</span>
+                <span>Get Float Pro for {PRO_PRICE}</span>
                 <ExternalLink className="w-4 h-4" />
               </button>
 
-              <div className="flex items-center gap-2">
-                <div className="h-px flex-1 bg-[var(--border-subtle)]" />
-                <span className="text-[10px] uppercase font-mono text-[var(--text-muted)] tracking-wider">Already bought it?</span>
-                <div className="h-px flex-1 bg-[var(--border-subtle)]" />
-              </div>
-
-              <form onSubmit={handleActivate} className="space-y-3">
-                <div className="relative">
-                  <Key className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-muted)]" />
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    value={licenseInput}
-                    onChange={e => setLicenseInput(e.target.value)}
-                    placeholder="Paste the key from your Dodo Payments email"
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent-color)] text-[var(--text-primary)] font-mono text-xs outline-none transition-colors"
-                  />
+              {!canActivate ? (
+                <p className="text-[11px] text-[var(--text-secondary)] text-center">
+                  Already bought it? Activate your key in the Mac app.{' '}
+                  <a
+                    href={DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[var(--text-primary)] underline underline-offset-2 hover:text-amber-400"
+                  >
+                    <Download className="w-3 h-3" />
+                    Download Float
+                  </a>
+                </p>
+              ) : (
+                <>
+                <div className="flex items-center gap-2">
+                  <div className="h-px flex-1 bg-[var(--border-subtle)]" />
+                  <span className="text-[10px] uppercase font-mono text-[var(--text-muted)] tracking-wider">Already bought it?</span>
+                  <div className="h-px flex-1 bg-[var(--border-subtle)]" />
                 </div>
 
-                {errorMsg && (
-                  <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{errorMsg}</span>
+                <form onSubmit={handleActivate} className="space-y-3">
+                  <div className="relative">
+                    <Key className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-muted)]" />
+                    <input
+                      autoFocus
+                      type="text"
+                      value={licenseInput}
+                      onChange={e => setLicenseInput(e.target.value)}
+                      placeholder="Paste the key from your Dodo Payments email"
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--accent-color)] text-[var(--text-primary)] font-mono text-xs outline-none transition-colors"
+                    />
                   </div>
-                )}
-                {successMsg && (
-                  <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{successMsg}</span>
-                  </div>
-                )}
 
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-3 py-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
-                  >
-                    Not now
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={loading || !licenseInput.trim()}
-                    className="px-4 py-1.5 rounded-lg bg-[var(--accent-color)] text-white font-medium hover:opacity-90 disabled:opacity-50 transition-all flex items-center gap-1.5"
-                  >
-                    {loading && <RefreshCw className="w-3 h-3 animate-spin" />}
-                    <span>Activate</span>
-                  </button>
-                </div>
-              </form>
+                  {errorBox}
+                  {successMsg && (
+                    <div role="status" className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{successMsg}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-3 py-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
+                    >
+                      Not now
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading || !licenseInput.trim()}
+                      className="px-4 py-1.5 rounded-lg bg-[var(--accent-color)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-50 transition-all flex items-center gap-1.5"
+                    >
+                      {loading && <RefreshCw className="w-3 h-3 animate-spin" />}
+                      <span>Activate</span>
+                    </button>
+                  </div>
+                </form>
+                </>
+              )}
             </div>
           )}
         </div>

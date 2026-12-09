@@ -4,7 +4,7 @@
  * Generates SEO-optimized, pre-rendered static HTML files for:
  * 1. The Landing Page (dist/index.html)
  * 2. The Blog Index (dist/blog/index.html)
- * 3. Every Blog Post (dist/blog/<slug>/index.html)
+ * 3. Every Blog Post (dist/blog/<slug>/index.html), plus dist/blog/404.html for unknown slugs
  * 4. Comprehensive sitemap.xml with accurate change frequencies & priorities
  * 5. robots.txt allowing search bots and pointing to sitemap.xml
  * 
@@ -31,34 +31,44 @@ if (typeof globalThis.localStorage === 'undefined') {
     clear: () => {},
     key: () => null,
     length: 0,
-  } as any;
+  } satisfies Storage;
 }
 
 // Import components and data
-import { BLOG_POSTS, BlogPost } from '../src/data/blogPosts.ts';
+import {
+  BLOG_HEAD,
+  BLOG_PATH,
+  BLOG_POSTS,
+  HOME_HEAD,
+  LEGAL_HEAD,
+  LEGAL_PATH,
+  POST_NOT_FOUND_HEAD,
+  PageHead,
+  SITE_URL,
+  postHead,
+  postPath,
+} from '../src/data/blogPosts.ts';
 import { LandingPage } from '../src/components/LandingPage.tsx';
 import { BlogIndex } from '../src/components/BlogIndex.tsx';
-import { BlogPostView } from '../src/components/BlogPostView.tsx';
-import { LegalPage } from '../src/components/LegalPage.tsx';
+import { BlogPostNotFound, BlogPostView } from '../src/components/BlogPostView.tsx';
+import { LegalPage, LEGAL_UPDATED } from '../src/components/LegalPage.tsx';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.resolve(ROOT_DIR, 'dist');
-const BASE_URL = 'https://float.gilla.fun';
+const BASE_URL = SITE_URL;
 
-interface PageMetadata {
-  title: string;
-  description: string;
-  canonicalUrl: string;
+type PageMetadata = PageHead & {
   ogType?: 'website' | 'article';
   ogImage?: string;
   publishedTime?: string;
+  modifiedTime?: string;
   authorName?: string;
   category?: string;
   keywords?: string[];
   structuredData?: object;
-}
+};
 
 function injectMetadataAndContent(
   templateHtml: string,
@@ -73,10 +83,11 @@ function injectMetadataAndContent(
   // 2. Build custom meta tags
   const tags: string[] = [
     `<meta name="description" content="${meta.description.replace(/"/g, '&quot;')}" />`,
-    `<link rel="canonical" href="${meta.canonicalUrl}" />`,
+    ...('canonical' in meta
+      ? [`<link rel="canonical" href="${meta.canonical}" />`, `<meta property="og:url" content="${meta.canonical}" />`]
+      : ['<meta name="robots" content="noindex" />']),
     `<meta property="og:title" content="${meta.title.replace(/"/g, '&quot;')}" />`,
     `<meta property="og:description" content="${meta.description.replace(/"/g, '&quot;')}" />`,
-    `<meta property="og:url" content="${meta.canonicalUrl}" />`,
     `<meta property="og:type" content="${meta.ogType || 'website'}" />`,
     `<meta property="og:image" content="${meta.ogImage || `${BASE_URL}/og.png`}" />`,
     `<meta property="og:image:width" content="1200" />`,
@@ -93,6 +104,10 @@ function injectMetadataAndContent(
 
   if (meta.publishedTime) {
     tags.push(`<meta property="article:published_time" content="${meta.publishedTime}" />`);
+  }
+
+  if (meta.modifiedTime) {
+    tags.push(`<meta property="article:modified_time" content="${meta.modifiedTime}" />`);
   }
 
   if (meta.authorName) {
@@ -115,13 +130,14 @@ function injectMetadataAndContent(
     .replace(/<meta property="og:image(:width|:height)?"[^>]*>/gi, '')
     .replace(/<meta property="og:url"[^>]*>/gi, '')
     .replace(/<meta property="og:type"[^>]*>/gi, '')
+    .replace(/<meta name="twitter:card"[^>]*>/gi, '')
     .replace(/<meta name="twitter:title"[^>]*>/gi, '')
     .replace(/<meta name="twitter:description"[^>]*>/gi, '')
     .replace(/<meta name="twitter:image"[^>]*>/gi, '')
     .replace(/<link rel="canonical"[^>]*>/gi, '');
 
   // For articles and blog index, strip video player tags so social cards display the article card
-  if (meta.ogType === 'article' || meta.canonicalUrl.includes('/blog')) {
+  if (meta.ogType === 'article' || !('canonical' in meta) || meta.canonical.includes(BLOG_PATH)) {
     html = html
       .replace(/<meta property="og:video"[^>]*>/gi, '')
       .replace(/<meta property="og:video:type"[^>]*>/gi, '')
@@ -161,11 +177,11 @@ async function runPrerender() {
   }
 
   const templateHtml = fs.readFileSync(templatePath, 'utf8');
+  if (!/<div id="root"[^>]*><\/div>/.test(templateHtml)) {
+    throw new Error('dist/index.html is already prerendered. Run "vite build" again before prerendering.');
+  }
   const urlsForSitemap: Array<{ loc: string; lastmod: string; changefreq: string; priority: string }> = [];
 
-  // ==========================================
-  // 1. Prerender Landing Page (dist/index.html)
-  // ==========================================
   console.log('📄 Prerendering Landing Page (/)...');
   const landingMarkup = renderToStaticMarkup(
     React.createElement(LandingPage, {
@@ -208,9 +224,7 @@ async function runPrerender() {
   const landingHtml = injectMetadataAndContent(
     templateHtml,
     {
-      title: 'Float — The Floating Desktop Scratchpad for macOS',
-      description: 'A floating desktop scratchpad for macOS. Summon with ⌥Space, pin above full-screen apps, write in live WYSIWYG markdown, and trigger slash commands.',
-      canonicalUrl: BASE_URL,
+      ...HOME_HEAD,
       ogType: 'website',
       ogImage: `${BASE_URL}/og.png`,
       structuredData: landingStructuredData,
@@ -226,9 +240,6 @@ async function runPrerender() {
     priority: '1.0',
   });
 
-  // ==========================================
-  // 2. Prerender Blog Index (dist/blog/index.html)
-  // ==========================================
   console.log('📚 Prerendering Blog Index (/blog)...');
   const blogIndexMarkup = renderToStaticMarkup(
     React.createElement(BlogIndex, {
@@ -242,7 +253,7 @@ async function runPrerender() {
     '@type': 'Blog',
     name: 'Float Blog',
     description: 'In-depth architectural guides, macOS window management breakdowns, and scratchpad comparisons for keyboard-driven power users.',
-    url: `${BASE_URL}/blog`,
+    url: `${BASE_URL}${BLOG_PATH}`,
     publisher: {
       '@type': 'Organization',
       name: 'Float',
@@ -255,16 +266,16 @@ async function runPrerender() {
       '@type': 'BlogPosting',
       headline: post.title,
       description: post.description,
-      url: `${BASE_URL}/blog/${post.slug}`,
+      url: `${BASE_URL}${postPath(post.slug)}`,
+      datePublished: post.published,
+      dateModified: post.updated,
     })),
   };
 
   const blogIndexHtml = injectMetadataAndContent(
     templateHtml,
     {
-      title: 'Float Blog — macOS Productivity, Scratchpad Comparisons & Guides',
-      description: 'Explore in-depth guides, macOS window management comparisons, and frictionless markdown scratchpad workflows for power users.',
-      canonicalUrl: `${BASE_URL}/blog`,
+      ...BLOG_HEAD,
       ogType: 'website',
       ogImage: `${BASE_URL}/og.png`,
       structuredData: blogIndexStructuredData,
@@ -274,15 +285,12 @@ async function runPrerender() {
 
   writeHtmlFile(path.join(DIST_DIR, 'blog', 'index.html'), blogIndexHtml);
   urlsForSitemap.push({
-    loc: `${BASE_URL}/blog`,
-    lastmod: new Date().toISOString().split('T')[0],
+    loc: `${BASE_URL}${BLOG_PATH}`,
+    lastmod: BLOG_POSTS.map(p => p.updated).sort().at(-1)!,
     changefreq: 'daily',
     priority: '0.8',
   });
 
-  // ==========================================
-  // 3. Prerender Each Blog Post (dist/blog/<slug>/index.html)
-  // ==========================================
   for (const post of BLOG_POSTS) {
     console.log(`📝 Prerendering Article: /blog/${post.slug}...`);
     const postMarkup = renderToStaticMarkup(
@@ -298,7 +306,7 @@ async function runPrerender() {
       '@type': 'BlogPosting',
       mainEntityOfPage: {
         '@type': 'WebPage',
-        '@id': `${BASE_URL}/blog/${post.slug}`,
+        '@id': `${BASE_URL}${postPath(post.slug)}`,
       },
       headline: post.title,
       description: post.description,
@@ -315,8 +323,8 @@ async function runPrerender() {
           url: `${BASE_URL}/favicon.png`,
         },
       },
-      datePublished: '2026-10-31',
-      dateModified: '2026-10-31',
+      datePublished: post.published,
+      dateModified: post.updated,
       keywords: [post.targetKeyword, ...post.secondaryKeywords].join(', '),
       articleSection: post.category,
     };
@@ -324,12 +332,11 @@ async function runPrerender() {
     const postHtml = injectMetadataAndContent(
       templateHtml,
       {
-        title: `${post.metaTitle} | Float`,
-        description: post.description,
-        canonicalUrl: `${BASE_URL}/blog/${post.slug}`,
+        ...postHead(post),
         ogType: 'article',
         ogImage: `${BASE_URL}/og.png`,
-        publishedTime: '2026-10-31T00:00:00Z',
+        publishedTime: `${post.published}T00:00:00Z`,
+        modifiedTime: `${post.updated}T00:00:00Z`,
         authorName: post.author.name,
         category: post.category,
         keywords: [post.targetKeyword, ...post.secondaryKeywords],
@@ -340,8 +347,8 @@ async function runPrerender() {
 
     writeHtmlFile(path.join(DIST_DIR, 'blog', post.slug, 'index.html'), postHtml);
     urlsForSitemap.push({
-      loc: `${BASE_URL}/blog/${post.slug}`,
-      lastmod: '2026-10-31',
+      loc: `${BASE_URL}${postPath(post.slug)}`,
+      lastmod: post.updated,
       changefreq: 'monthly',
       priority: '0.8',
     });
@@ -352,19 +359,22 @@ async function runPrerender() {
   const legalHtml = injectMetadataAndContent(
     templateHtml,
     {
-      title: 'Float — Privacy, Terms & Refunds',
-      description: 'How Float handles your data (it stays on your Mac), the licence terms, and the 14-day refund policy.',
-      canonicalUrl: `${BASE_URL}/legal`,
+      ...LEGAL_HEAD,
       ogType: 'website',
     },
     legalMarkup
   );
   writeHtmlFile(path.join(DIST_DIR, 'legal', 'index.html'), legalHtml);
-  urlsForSitemap.push({ loc: `${BASE_URL}/legal`, lastmod: '2026-11-02', changefreq: 'yearly', priority: '0.3' });
+  urlsForSitemap.push({ loc: `${BASE_URL}${LEGAL_PATH}`, lastmod: LEGAL_UPDATED, changefreq: 'yearly', priority: '0.3' });
 
-  // ==========================================
-  // 4. Generate sitemap.xml
-  // ==========================================
+  // Pages answers an unknown path under /blog/ with the nearest 404.html and a 404 status.
+  console.log('🚫 Prerendering article-not-found page (/blog/404.html)...');
+  const notFoundMarkup = renderToStaticMarkup(React.createElement(BlogPostNotFound, { onBackToBlog: () => {} }));
+  writeHtmlFile(
+    path.join(DIST_DIR, 'blog', '404.html'),
+    injectMetadataAndContent(templateHtml, POST_NOT_FOUND_HEAD, notFoundMarkup)
+  );
+
   console.log('🗺️  Generating sitemap.xml...');
   const sitemapContent = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -383,9 +393,6 @@ ${urlsForSitemap
   writeHtmlFile(path.join(DIST_DIR, 'sitemap.xml'), sitemapContent);
   writeHtmlFile(path.join(ROOT_DIR, 'public', 'sitemap.xml'), sitemapContent);
 
-  // ==========================================
-  // 5. Generate robots.txt
-  // ==========================================
   console.log('🤖 Generating robots.txt...');
   const robotsContent = `# Float Desktop Scratchpad Robots Configuration
 User-agent: *
@@ -404,6 +411,7 @@ Sitemap: ${BASE_URL}/sitemap.xml
   BLOG_POSTS.forEach(p => {
     console.log(`   - dist/blog/${p.slug}/index.html`);
   });
+  console.log(`   - dist/blog/404.html`);
   console.log(`   - dist/sitemap.xml (${urlsForSitemap.length} indexed URLs)`);
   console.log(`   - dist/robots.txt`);
 }

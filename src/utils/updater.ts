@@ -1,7 +1,7 @@
 export interface AvailableUpdate {
   version: string;
   notes: string;
-  install: (onProgress: (fraction: number) => void) => Promise<void>;
+  install: (onProgress: (fraction: number) => void, beforeRelaunch: () => Promise<void>) => Promise<void>;
 }
 
 export type UpdateCheck =
@@ -27,7 +27,7 @@ export async function checkForUpdates(): Promise<UpdateCheck> {
       update: {
         version: update.version,
         notes: update.body ?? '',
-        install: async onProgress => {
+        install: async (onProgress, beforeRelaunch) => {
           let total = 0;
           let received = 0;
           await update.downloadAndInstall(event => {
@@ -39,6 +39,7 @@ export async function checkForUpdates(): Promise<UpdateCheck> {
             if (event.event === 'Finished') onProgress(1);
           });
           const { relaunch } = await import('@tauri-apps/plugin-process');
+          await beforeRelaunch();
           await relaunch();
         },
       },

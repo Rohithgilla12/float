@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BLOG_POSTS } from '../data/blogPosts';
+import { BLOG_POSTS, formatPostDate, postPath } from '../data/blogPosts';
 import { Search, Calendar, Clock, ArrowRight, ArrowLeft, Sparkles } from 'lucide-react';
 
 interface BlogIndexProps {
@@ -115,7 +115,7 @@ export const BlogIndex: React.FC<BlogIndexProps> = ({ onSelectPost, onBackToLand
             filteredPosts.map(post => (
               <a
                 key={post.slug}
-                href={`/blog/${post.slug}`}
+                href={postPath(post.slug)}
                 onClick={(e) => {
                   if (!e.metaKey && !e.ctrlKey && e.button === 0) {
                     e.preventDefault();
@@ -131,7 +131,7 @@ export const BlogIndex: React.FC<BlogIndexProps> = ({ onSelectPost, onBackToLand
                     </span>
                     <span className="flex items-center gap-1">
                       <Calendar className="w-3 h-3 text-white/40" />
-                      <span>{post.date}</span>
+                      <time dateTime={post.published}>{formatPostDate(post.published)}</time>
                     </span>
                     <span className="flex items-center gap-1">
                       <Clock className="w-3 h-3 text-white/40" />

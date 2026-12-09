@@ -23,6 +23,16 @@ export default {
         'raycast': 'cubic-bezier(0.23, 1, 0.32, 1)',
         'spring': 'cubic-bezier(0.175, 0.885, 0.32, 1.15)',
       },
+      // Opacity only, so it composes with the -translate-x-1/2 on the toast and the selection bubble.
+      keyframes: {
+        fadeIn: {
+          from: { opacity: '0' },
+          to: { opacity: '1' },
+        },
+      },
+      animation: {
+        fadeIn: 'fadeIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both',
+      },
     },
   },
   plugins: [],

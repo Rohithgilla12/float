@@ -9,7 +9,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ImageExportModal } from './components/ImageExportModal';
 import { UpdateBanner } from './components/UpdateBanner';
 import { ParticleBurstCanvas, ParticleCanvasHandle } from './components/ParticleBurstCanvas';
-import { haptics } from './utils/audioHaptics';
+import { haptics, useSoundProfile } from './utils/audioHaptics';
 import {
   getStoredLicense,
   revalidateStoredLicense,
@@ -19,6 +19,7 @@ import {
   ProFeature,
 } from './utils/license';
 import { checkForUpdates, isTauri, AvailableUpdate } from './utils/updater';
+import { isMac, shortcutFor } from './utils/shortcuts';
 import { ThemeId } from './types/theme';
 import { DEFAULT_TEXT_SIZE, getStoredTextSize, stepTextSize, storeTextSize } from './utils/textSize';
 
@@ -26,17 +27,24 @@ const OPACITY_STORAGE_KEY = 'float_window_opacity';
 const FADE_STORAGE_KEY = 'float_fade_while_typing';
 const STARTUP_UPDATE_CHECK_DELAY_MS = 4000;
 
-export const App: React.FC = () => {
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+interface AppProps {
+  /** Set by the landing page demo, so the page keeps its own keys (zoom, Back, Forward). */
+  embedded?: boolean;
+}
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
+export const App: React.FC<AppProps> = ({ embedded = false }) => {
+  // A new id restarts the timer even when the text repeats, such as copying twice.
+  const [toast, setToast] = useState<{ text: string; id: number; leaving: boolean } | null>(null);
+
+  const showToast = useCallback((text: string) => {
+    setToast(prev => ({ text, id: (prev?.id ?? 0) + 1, leaving: false }));
   }, []);
 
   const handleSyncEvent = useCallback(
     (event: LibraryEvent) => {
       if (event.type === 'conflict') showToast(`Kept both versions of ${event.title}`);
       else if (event.type === 'removed') showToast(`${event.title} was removed from the folder`);
+      else if (event.type === 'unreadable') showToast(`${event.title} can no longer be read. Showing the last version.`);
       else showToast('Cannot reach the notes folder');
     },
     [showToast]
@@ -58,18 +66,22 @@ export const App: React.FC = () => {
     openNote,
     switchFolder,
     flushNotes,
-  } = useNotes(handleSyncEvent);
+    unsaved,
+    folderError,
+  } = useNotes(handleSyncEvent, { demo: embedded });
 
-  const { theme, themeConfig, setTheme, toggleLightDark } = useTheme();
+  const { theme, themeConfig, setTheme, fallBackFromLockedTheme, restoreThemeBeforeDowngrade, toggleLightDark } =
+    useTheme();
 
   const [isPinned, setIsPinned] = useState(true);
   const [actionsPaletteOpen, setActionsPaletteOpen] = useState(false);
+  const [paletteTabsFirst, setPaletteTabsFirst] = useState(false);
   const [licenseModalOpen, setLicenseModalOpen] = useState(false);
   const [lockedFeature, setLockedFeature] = useState<ProFeature | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [imageExportOpen, setImageExportOpen] = useState(false);
   const [isFocusMode, setIsFocusMode] = useState(false);
-  const [soundsOn, setSoundsOn] = useState(haptics.enabled);
+  const soundsOn = useSoundProfile() !== 'silent';
   const [opacity, setOpacity] = useState<number>(() => {
     try {
       const saved = localStorage.getItem(OPACITY_STORAGE_KEY);
@@ -99,17 +111,52 @@ export const App: React.FC = () => {
   const isPro = licenseStatus.isPro;
 
   const particleCanvasRef = useRef<ParticleCanvasHandle>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
   const activeNoteRef = useRef(activeNote);
   activeNoteRef.current = activeNote;
 
-  useEffect(() => {
-    if (!toastMessage) return;
-    const timer = setTimeout(() => setToastMessage(null), 2200);
-    return () => clearTimeout(timer);
-  }, [toastMessage]);
+  const overlayOpen = actionsPaletteOpen || settingsModalOpen || licenseModalOpen || imageExportOpen;
+  const dialogOpen = settingsModalOpen || licenseModalOpen || imageExportOpen;
 
+  const focusEditor = useCallback(() => {
+    shellRef.current?.querySelector<HTMLElement>('.note-editor .cm-content')?.focus();
+  }, []);
+
+  // Closing the last overlay unmounts whatever held focus, so typing would go nowhere.
+  // Only an open-to-closed change counts: on mount the embedded demo must not take focus.
+  const overlayWasOpen = useRef(false);
+  useEffect(() => {
+    if (overlayWasOpen.current && !overlayOpen) focusEditor();
+    overlayWasOpen.current = overlayOpen;
+  }, [overlayOpen, focusEditor]);
+
+  // The licence dialog can close over Settings, which then has to take focus back from the removed dialog.
+  const licenseWasOpen = useRef(false);
+  useEffect(() => {
+    if (licenseWasOpen.current && !licenseModalOpen && settingsModalOpen) {
+      shellRef.current?.querySelector<HTMLElement>('[role="dialog"]')?.focus();
+    }
+    licenseWasOpen.current = licenseModalOpen;
+  }, [licenseModalOpen, settingsModalOpen]);
+
+  // The editor is inert while the folder loads, so the window's focus on launch found nothing to focus.
+  useEffect(() => {
+    if (!ready || embedded) return;
+    if (!document.activeElement || document.activeElement === document.body) focusEditor();
+  }, [ready, embedded, focusEditor]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = toast.leaving
+      ? setTimeout(() => setToast(null), 150)
+      : setTimeout(() => setToast(t => t && { ...t, leaving: true }), 2200);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  // The licence dialog may sit over Settings, but never over the palette.
   const openLicense = useCallback((feature: ProFeature | null = null) => {
     haptics.playClick();
+    setActionsPaletteOpen(false);
     setLockedFeature(feature);
     setLicenseModalOpen(true);
   }, []);
@@ -125,9 +172,12 @@ export const App: React.FC = () => {
   const applyLicense = useCallback(
     (status: LicenseStatus) => {
       setLicenseStatus(status);
-      if (status.isPro) showToast('Float Pro is active');
+      if (status.isPro) {
+        restoreThemeBeforeDowngrade();
+        showToast('Float Pro is active');
+      }
     },
-    [showToast]
+    [showToast, restoreThemeBeforeDowngrade]
   );
 
   useEffect(() => {
@@ -135,8 +185,8 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!isThemeUnlocked(theme, isPro)) setTheme('obsidian');
-  }, [theme, isPro, setTheme]);
+    if (!isThemeUnlocked(theme, isPro)) fallBackFromLockedTheme();
+  }, [theme, isPro, fallBackFromLockedTheme]);
 
   useEffect(() => {
     if (!isPro && opacity < 1) setOpacity(1);
@@ -177,12 +227,15 @@ export const App: React.FC = () => {
     haptics.playClick();
     setUpdateProgress(0);
     try {
-      await availableUpdate.install(setUpdateProgress);
+      await availableUpdate.install(setUpdateProgress, flushNotes);
     } catch (err) {
       setUpdateProgress(null);
       showToast(`Update failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [availableUpdate, showToast]);
+  }, [availableUpdate, showToast, flushNotes]);
+
+  // A keyboard-driven change to what the header shows must be readable, so it wakes the header too.
+  useEffect(() => setTyping(false), [activeNoteId, notes.length, isPinned]);
 
   // The header dims while the user types and returns as soon as the pointer moves.
   useEffect(() => {
@@ -323,6 +376,7 @@ export const App: React.FC = () => {
   const handleOpenImageExport = useCallback(() => {
     requirePro('image-cards', () => {
       haptics.playClick();
+      setActionsPaletteOpen(false);
       setImageExportOpen(true);
     });
   }, [requirePro]);
@@ -333,8 +387,11 @@ export const App: React.FC = () => {
       return;
     }
     haptics.playClick();
-    createNote().then(created => showToast(created ? 'New note' : 'Could not create a note'));
-  }, [isPro, notes.length, openLicense, createNote, showToast]);
+    createNote().then(created => {
+      showToast(created ? 'New note' : 'Could not create a note');
+      if (created) focusEditor();
+    });
+  }, [isPro, notes.length, openLicense, createNote, showToast, focusEditor]);
 
   const handleOpenNote = useCallback(
     (name: string) => {
@@ -346,9 +403,10 @@ export const App: React.FC = () => {
 
   const handleDeleteNote = useCallback(() => {
     haptics.playClick();
-    deleteActiveNote().then(removed =>
-      showToast(removed ? 'Moved to Trash' : 'Could not move the note to the Trash')
-    );
+    deleteActiveNote().then(removed => {
+      if (isTauri) showToast(removed ? 'Moved to Trash' : 'Could not move the note to the Trash');
+      else showToast(removed ? 'Deleted' : 'Could not delete the note');
+    });
   }, [deleteActiveNote, showToast]);
 
   const handleSelectTheme = useCallback(
@@ -364,10 +422,7 @@ export const App: React.FC = () => {
   );
 
   const handleToggleSounds = useCallback(() => {
-    const next = !haptics.enabled;
-    haptics.setProfile(next ? 'thock' : 'silent');
-    setSoundsOn(next);
-    showToast(next ? 'Sounds on' : 'Sounds off');
+    showToast(haptics.toggleSounds() === 'silent' ? 'Sounds off' : 'Sounds on');
   }, [showToast]);
 
   const handleCopyNote = useCallback(async () => {
@@ -400,119 +455,118 @@ export const App: React.FC = () => {
   }, [activeNote, showToast]);
 
   useEffect(() => {
+    const handleEscape = (e: KeyboardEvent) => {
+      // Topmost layer first: the licence dialog can sit over Settings.
+      const closers: Array<[boolean, () => void]> = [
+        [licenseModalOpen, () => setLicenseModalOpen(false)],
+        [settingsModalOpen, () => setSettingsModalOpen(false)],
+        [imageExportOpen, () => setImageExportOpen(false)],
+        [actionsPaletteOpen, () => setActionsPaletteOpen(false)],
+        [isFocusMode, () => { setIsFocusMode(false); showToast('Zen mode off'); }],
+      ];
+      const open = closers.find(([isOpen]) => isOpen);
+      if (open) {
+        e.preventDefault();
+        haptics.playClick();
+        open[1]();
+        return;
+      }
+      if (!isTauri) return;
+      if (document.querySelector('.slash-popover, .bubble-popover')) return;
+      const active = document.activeElement as HTMLElement | null;
+      const activeTag = active?.tagName.toLowerCase();
+      const otherField =
+        active && !active.closest('.note-editor') && (activeTag === 'textarea' || activeTag === 'input' || active.isContentEditable);
+      if (otherField) {
+        active.blur();
+        return;
+      }
+      e.preventDefault();
+      handleCloseWindow();
+    };
+
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
-
-      if (mod && e.shiftKey && key === 'e') {
-        e.preventDefault();
-        handleOpenImageExport();
-        return;
-      }
-      if (e.altKey && (e.key === '[' || e.key === '“')) {
-        e.preventDefault();
-        handleAdjustOpacity(-0.1);
-        return;
-      }
-      if (e.altKey && (e.key === ']' || e.key === '‘')) {
-        e.preventDefault();
-        handleAdjustOpacity(0.1);
-        return;
-      }
-      if (mod && e.shiftKey && key === 'f') {
-        e.preventDefault();
-        handleToggleFocusMode();
-        return;
-      }
-      if (mod && e.key === ',') {
-        e.preventDefault();
-        haptics.playClick();
-        setSettingsModalOpen(prev => !prev);
-        return;
-      }
-      if (mod && (key === 'k' || key === 'o')) {
-        e.preventDefault();
-        haptics.playClick();
-        setActionsPaletteOpen(prev => !prev);
-        return;
-      }
-      if (e.altKey && key === 'p') {
-        e.preventDefault();
-        handleTogglePin();
-        return;
-      }
-      if (mod && (key === 'n' || key === 't')) {
-        e.preventDefault();
-        handleCreateNote();
-        return;
-      }
-      if (mod && key === 'w') {
-        e.preventDefault();
-        haptics.playClick();
-        closeActiveNote();
-        showToast('Closed tab');
-        return;
-      }
-      if (mod && (e.key === ']' || (e.shiftKey && e.key === '}'))) {
-        e.preventDefault();
-        haptics.playClick();
-        switchToNextNote();
-        return;
-      }
-      if (mod && (e.key === '[' || (e.shiftKey && e.key === '{'))) {
-        e.preventDefault();
-        haptics.playClick();
-        switchToPrevNote();
-        return;
-      }
-      // ⌘= and ⌘+ (⇧=) grow the text, ⌘- shrinks it, ⌘0 resets it.
-      if (mod && !e.altKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
-        e.preventDefault();
-        handleStepTextSize(e.key === '-' ? -1 : e.key === '0' ? 0 : 1);
-        return;
-      }
-      if (mod && /^[1-9]$/.test(e.key)) {
-        const index = parseInt(e.key, 10) - 1;
-        if (notes[index]) {
-          e.preventDefault();
-          haptics.playClick();
-          setActiveNoteId(notes[index].id);
-        }
-        return;
-      }
-
+      // Esc that cancels an IME composition belongs to the composition.
+      if (e.isComposing) return;
+      if (embedded && !(e.target instanceof Node && shellRef.current?.contains(e.target))) return;
       if (e.key === 'Escape') {
-        const closers: Array<[boolean, () => void]> = [
-          [imageExportOpen, () => setImageExportOpen(false)],
-          [settingsModalOpen, () => setSettingsModalOpen(false)],
-          [licenseModalOpen, () => setLicenseModalOpen(false)],
-          [actionsPaletteOpen, () => setActionsPaletteOpen(false)],
-          [isFocusMode, () => { setIsFocusMode(false); showToast('Zen mode off'); }],
-        ];
-        const open = closers.find(([isOpen]) => isOpen);
-        if (open) {
-          e.preventDefault();
-          haptics.playClick();
-          open[1]();
+        handleEscape(e);
+        return;
+      }
+
+      const shortcut = shortcutFor(e, isMac);
+      if (!shortcut) return;
+      if (typeof shortcut === 'object') {
+        const note = notes[shortcut.tab];
+        if (!note) return;
+        e.preventDefault();
+        haptics.playClick();
+        setActiveNoteId(note.id);
+        return;
+      }
+
+      e.preventDefault();
+      switch (shortcut) {
+        case 'image-export':
+          if (!dialogOpen) handleOpenImageExport();
           return;
-        }
-        if (isTauri) {
-          if (document.querySelector('.slash-popover, .bubble-popover')) return;
-          const active = document.activeElement as HTMLElement | null;
-          const activeTag = active?.tagName.toLowerCase();
-          if (active && (activeTag === 'textarea' || activeTag === 'input' || active.isContentEditable)) {
-            active.blur();
-            return;
-          }
-          e.preventDefault();
-          handleCloseWindow();
-        }
+        case 'zen':
+          handleToggleFocusMode();
+          return;
+        case 'settings':
+          if (licenseModalOpen || imageExportOpen) return;
+          haptics.playClick();
+          setActionsPaletteOpen(false);
+          setSettingsModalOpen(prev => !prev);
+          return;
+        case 'palette':
+          if (dialogOpen) return;
+          haptics.playClick();
+          setPaletteTabsFirst(false);
+          setActionsPaletteOpen(prev => !prev);
+          return;
+        case 'pin':
+          handleTogglePin();
+          return;
+        case 'opacity-down':
+          handleAdjustOpacity(-0.1);
+          return;
+        case 'opacity-up':
+          handleAdjustOpacity(0.1);
+          return;
+        case 'new-note':
+          handleCreateNote();
+          return;
+        case 'close-tab':
+          haptics.playClick();
+          closeActiveNote();
+          showToast('Closed tab');
+          return;
+        case 'next-tab':
+          haptics.playClick();
+          switchToNextNote();
+          return;
+        case 'prev-tab':
+          haptics.playClick();
+          switchToPrevNote();
+          return;
+        case 'text-bigger':
+          handleStepTextSize(1);
+          return;
+        case 'text-smaller':
+          handleStepTextSize(-1);
+          return;
+        case 'text-reset':
+          handleStepTextSize(0);
+          return;
       }
     };
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, [
+    embedded,
+    dialogOpen,
     settingsModalOpen,
     licenseModalOpen,
     actionsPaletteOpen,
@@ -536,74 +590,106 @@ export const App: React.FC = () => {
   const trimmed = activeNote.content.trim();
   const words = trimmed ? trimmed.split(/\s+/).length : 0;
 
-  const openActions = () => {
+  const openActions = (tabsFirst = false) => {
     haptics.playClick();
+    setPaletteTabsFirst(tabsFirst);
     setActionsPaletteOpen(true);
   };
   const openSettings = () => {
     haptics.playClick();
+    setActionsPaletteOpen(false);
     setSettingsModalOpen(true);
   };
 
   return (
     <div className={`theme-${theme} w-full h-full flex flex-col overflow-hidden bg-transparent`}>
       <div
+        ref={shellRef}
         style={{ opacity }}
         className={`window-shell ${typing && fadeWhileTyping ? 'chrome-quiet' : ''} w-full h-full rounded-2xl flex flex-col overflow-hidden relative transition-opacity duration-150`}
       >
         <ParticleBurstCanvas ref={particleCanvasRef} />
 
-        {!isFocusMode ? (
-          <WindowHeader
-            notes={notes}
-            activeNoteId={activeNoteId}
-            onSelectNote={id => {
-              haptics.playClick();
-              setActiveNoteId(id);
-            }}
-            onCreateNote={handleCreateNote}
-            isPinned={isPinned}
-            onTogglePin={handleTogglePin}
-            onOpenActions={openActions}
-            onCloseWindow={handleCloseWindow}
-            onMinimizeWindow={handleMinimizeWindow}
-            isPro={isPro}
-            onOpenLicense={() => openLicense(null)}
-          />
-        ) : (
-          <button
-            onClick={handleToggleFocusMode}
-            className="absolute top-3 right-3 z-30 px-2.5 py-1 rounded-lg bg-black/60 hover:bg-black/90 text-white/50 hover:text-white border border-white/15 text-[10px] font-mono transition-all flex items-center gap-1 shadow-lg cursor-pointer"
-            title="Exit Zen mode (Esc or ⌘⇧F)"
-          >
-            <span>Exit Zen (Esc)</span>
-          </button>
-        )}
+        {/* Under an overlay, Tab must not reach the controls behind the backdrop. */}
+        <div className="contents" {...(overlayOpen ? { inert: '' } : {})}>
+          {!isFocusMode ? (
+            <WindowHeader
+              notes={notes}
+              activeNoteId={activeNoteId}
+              onSelectNote={id => {
+                haptics.playClick();
+                setActiveNoteId(id);
+                focusEditor();
+              }}
+              onCreateNote={handleCreateNote}
+              isPinned={isPinned}
+              onTogglePin={() => {
+                handleTogglePin();
+                focusEditor();
+              }}
+              onOpenActions={() => openActions()}
+              onCloseWindow={handleCloseWindow}
+              onMinimizeWindow={handleMinimizeWindow}
+              isPro={isPro}
+              onOpenLicense={() => openLicense(null)}
+              onShowAllTabs={() => openActions(true)}
+            />
+          ) : (
+            // Same height as the header, so the text does not jump and the window stays draggable.
+            <div data-tauri-drag-region className="h-10 shrink-0 flex items-center justify-end px-3.5 select-none">
+              <button
+                onClick={handleToggleFocusMode}
+                className="zen-exit px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)] text-[10px] font-mono cursor-pointer"
+                title="Exit Zen mode (Esc or ⌘⇧F)"
+              >
+                Exit Zen (Esc)
+              </button>
+            </div>
+          )}
 
-        {availableUpdate && !updateDismissed && !isFocusMode && (
-          <UpdateBanner
-            version={availableUpdate.version}
-            progress={updateProgress}
-            onInstall={handleInstallUpdate}
-            onDismiss={() => setUpdateDismissed(true)}
-          />
-        )}
+          {availableUpdate && !updateDismissed && !isFocusMode && (
+            <UpdateBanner
+              version={availableUpdate.version}
+              progress={updateProgress}
+              onInstall={handleInstallUpdate}
+              onDismiss={() => setUpdateDismissed(true)}
+            />
+          )}
+        </div>
 
-        {/* Until the folder is read the editor shows a preview, and typing into it would be lost. */}
-        <div className="contents" {...(ready ? {} : { inert: '' })}>
+        {/* Until the folder is read the editor shows a preview, and typing into it would be lost.
+            Under an overlay, keys that miss the dialog would edit the hidden note. */}
+        <div className="contents" {...(ready && !overlayOpen ? {} : { inert: '' })}>
           <NoteEditor
             noteId={activeNoteId}
             content={activeNote.content}
             onChange={updateActiveNoteContent}
             textSize={textSize}
+            embedded={embedded}
             onTaskCheckBurst={(x, y) => {
-              particleCanvasRef.current?.burst(x, y, [themeConfig.accent, '#FFFFFF', '#38BDF8', '#F59E0B']);
+              const highlight = themeConfig.isDark ? '#FFFFFF' : themeConfig.accent;
+              particleCanvasRef.current?.burst(x, y, [themeConfig.accent, highlight, '#38BDF8', '#F59E0B']);
             }}
           />
         </div>
 
+        {/* Always mounted so the change is announced. Absolute, so showing it never moves the text. */}
+        <div className="absolute bottom-2 left-3.5 z-20 max-w-[calc(100%-7rem)] flex items-center gap-2 font-mono text-[10px] text-[var(--text-secondary)] select-none">
+          <div role="status" className="truncate pointer-events-none">
+            {folderError ? `Cannot open ${folderError}` : unsaved && 'Not saved. Float will keep trying.'}
+          </div>
+          {folderError && !embedded && (
+            <button
+              onClick={openSettings}
+              className="shrink-0 underline underline-offset-2 text-[var(--text-primary)] hover:text-[var(--accent-color)] cursor-pointer"
+            >
+              Choose another folder
+            </button>
+          )}
+        </div>
+
         {!isFocusMode && words > 0 && (
-          <div className="word-count absolute bottom-2 right-3.5 z-20 font-mono text-[10px] text-[var(--text-muted)] opacity-70 pointer-events-none select-none">
+          <div className="word-count absolute bottom-2 right-3.5 z-20 font-mono text-[10px] text-[var(--text-muted)] pointer-events-none select-none">
             {words} {words === 1 ? 'word' : 'words'}
           </div>
         )}
@@ -624,6 +710,8 @@ export const App: React.FC = () => {
           onDeleteNote={handleDeleteNote}
           notes={allNotes}
           onOpenNote={handleOpenNote}
+          activeNoteId={activeNoteId}
+          tabsFirst={paletteTabsFirst}
           onExportNote={handleExportNote}
           isPro={isPro}
           onOpenLicense={() => openLicense(null)}
@@ -662,6 +750,7 @@ export const App: React.FC = () => {
           onChangeTextSize={handleSetTextSize}
           onCheckForUpdates={handleCheckForUpdates}
           checkingUpdates={checkingUpdates}
+          folderUnreachable={folderError !== null}
         />
 
         <LicenseModal
@@ -672,9 +761,27 @@ export const App: React.FC = () => {
           lockedFeature={lockedFeature}
         />
 
-        {toastMessage && (
-          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-xl bg-black/90 text-white border border-white/20 text-xs font-medium shadow-2xl pointer-events-none animate-fadeIn">
-            {toastMessage}
+        {/* The fade-out sits on an inner element: the outer one's fadeIn fill would hold opacity at 1. */}
+        {toast && (
+          <div
+            key={toast.id}
+            className="absolute bottom-6 left-1/2 -translate-x-1/2 z-50 pointer-events-none animate-fadeIn"
+          >
+            <div
+              className={`px-3.5 py-1.5 rounded-xl bg-black/90 text-white border border-white/20 text-xs font-medium shadow-2xl transition-opacity duration-150 ${
+                toast.leaving ? 'opacity-0' : ''
+              }`}
+            >
+              {toast.text}
+            </div>
+          </div>
+        )}
+
+        {/* Always mounted, because text inserted with a new live region is not reliably announced.
+            The landing page demo stays quiet so site visitors do not hear it. */}
+        {!embedded && (
+          <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+            {toast?.text}
           </div>
         )}
       </div>

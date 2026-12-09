@@ -6,7 +6,7 @@ authors = ["Rohith Gilla"]
 license = "MIT"
 repository = "https://github.com/Rohithgilla12/float"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -24,7 +24,6 @@ log = "0.4"
 tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
 tauri-plugin-log = "2"
 tauri-plugin-global-shortcut = "2"
-tauri-plugin-clipboard-manager = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 trash = "5"

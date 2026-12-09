@@ -26,11 +26,14 @@ const replaceOnce = (file, pattern, replacement) => {
   writeFileSync(file, text.replace(pattern, replacement));
 };
 
+// stdout carries only the new version, for `just release`; errors still reach stderr.
+const quiet = { stdio: ['ignore', 'ignore', 'inherit'] };
+
 // package.json and package-lock.json
-execFileSync('npm', ['version', next, '--no-git-tag-version', '--allow-same-version'], { stdio: 'ignore' });
+execFileSync('npm', ['version', next, '--no-git-tag-version', '--allow-same-version'], quiet);
 replaceOnce('src-tauri/tauri.conf.json', /"version": "[^"]+"/, `"version": "${next}"`);
 // The first `version =` in Cargo.toml is the [package] one.
 replaceOnce('src-tauri/Cargo.toml', /^version = "[^"]+"/m, `version = "${next}"`);
-execFileSync('cargo', ['update', '-p', 'app', '--offline', '--quiet'], { cwd: 'src-tauri', stdio: 'ignore' });
+execFileSync('cargo', ['update', '-p', 'app', '--offline', '--quiet'], { cwd: 'src-tauri', ...quiet });
 
 console.log(next);

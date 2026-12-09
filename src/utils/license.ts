@@ -1,10 +1,13 @@
 import { ThemeId } from '../types/theme';
+import { isTauri } from './updater';
 
 const LICENSE_STORAGE_KEY = 'float_dodo_license_v1';
 const LEGACY_LICENSE_KEY = 'float_notes_dodo_license_v1';
 const REVALIDATE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const DODO_CHECKOUT_URL = 'https://dodo.pe/float-lifetime';
+export const DOWNLOAD_URL = 'https://github.com/Rohithgilla12/float/releases/latest';
+const SUPPORT_URL = 'github.com/Rohithgilla12/float/issues';
 export const PRO_PRICE_CENTS = 499;
 export const PRO_PRICE = formatUsd(PRO_PRICE_CENTS);
 
@@ -44,7 +47,7 @@ export const FREE_THEMES: ThemeId[] = ['obsidian', 'latte'];
 
 export const PRO_FEATURES: Record<ProFeature, { title: string; detail: string }> = {
   themes: { title: 'All six themes', detail: 'Mocha, Paper, Sonoma, and Monastic join Obsidian and Latte.' },
-  notes: { title: 'Unlimited notes', detail: `Free keeps ${FREE_NOTE_LIMIT} tabs. Pro removes the limit.` },
+  notes: { title: 'Unlimited tabs', detail: `Free keeps ${FREE_NOTE_LIMIT} tabs open at once. ⌘W closes a tab and keeps the file.` },
   'image-cards': { title: 'Image cards', detail: 'Export any note as a 2x PNG card with ⌘⇧E.' },
   ghost: { title: 'Ghost mode', detail: 'Lower the window opacity to see what is behind it.' },
   zen: { title: 'Zen mode', detail: 'Hide every control and keep only the page.' },
@@ -107,10 +110,22 @@ async function postJson(url: string, body: unknown): Promise<Response> {
   });
 }
 
+/** Activation stores the key in this webview, so outside the Mac app it would hold a seat the app never sees. */
+export function canActivateHere(): boolean {
+  return isTauri || import.meta.env.DEV;
+}
+
+function dodoUnavailable(response: Response): boolean {
+  return response.status === 429 || response.status >= 500;
+}
+
 function activationError(response: Response, data: { message?: string }): string {
   if (response.status === 404) return 'That key was not found. Check the email from Dodo Payments.';
   if (response.status === 403) return 'This key has been disabled or has expired.';
-  if (response.status === 422) return 'This key has reached its activation limit. Deactivate another Mac first.';
+  if (response.status === 422) {
+    return `This key is active on as many Macs as it allows. Release it on one of them in Settings, or open an issue at ${SUPPORT_URL} and I will reset it.`;
+  }
+  if (dodoUnavailable(response)) return 'Dodo Payments is not responding right now. Your key was not checked. Try again in a minute.';
   return data.message || 'Dodo Payments rejected the key.';
 }
 
@@ -121,6 +136,10 @@ export async function activateDodoLicense(
   const cleanKey = licenseKey.trim();
   if (!cleanKey) {
     return { success: false, message: 'Enter your licence key.', status: getStoredLicense() };
+  }
+
+  if (!canActivateHere()) {
+    return { success: false, message: 'Activate your key in the Mac app.', status: getStoredLicense() };
   }
 
   if (import.meta.env.DEV && cleanKey.toUpperCase() === 'FLOAT-DEV-PRO') {
@@ -176,15 +195,28 @@ export async function deactivateDodoLicense(): Promise<{ success: boolean; messa
     return { success: false, message: 'No licence is active on this Mac.' };
   }
 
-  if (current.instanceId && current.source && current.source !== 'offline_demo') {
-    await postJson(`${DODO_ENDPOINTS[current.source]}/licenses/deactivate`, {
-      license_key: current.licenseKey,
-      license_key_instance_id: current.instanceId,
-    }).catch(() => {});
+  const released = { success: true, message: 'Licence released. You can activate it on another Mac.' };
+  if (!current.instanceId || !current.source || current.source === 'offline_demo') {
+    clearLicense();
+    return released;
   }
 
-  clearLicense();
-  return { success: true, message: 'Licence released. You can activate it on another Mac.' };
+  let response: Response;
+  try {
+    response = await postJson(`${DODO_ENDPOINTS[current.source]}/licenses/deactivate`, {
+      license_key: current.licenseKey,
+      license_key_instance_id: current.instanceId,
+    });
+  } catch {
+    return { success: false, message: 'Could not reach Dodo Payments. The licence is still active on this Mac. Try again when you are online.' };
+  }
+
+  // 403 and 404 mean Dodo holds no seat for this instance, so there is nothing left to free.
+  if (response.ok || response.status === 403 || response.status === 404) {
+    clearLicense();
+    return released;
+  }
+  return { success: false, message: 'Dodo Payments did not release the licence. It is still active on this Mac. Try again in a minute.' };
 }
 
 /**

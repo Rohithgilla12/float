@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { BlogPost } from '../data/blogPosts';
+import { BLOG_PATH, BlogPost, formatPostDate } from '../data/blogPosts';
 import { ArrowLeft, Calendar, Clock, Share2, Download, Sparkles } from 'lucide-react';
 import { renderMarkdownToHtml } from '../utils/markdownRenderer';
 
@@ -15,18 +15,8 @@ export const BlogPostView: React.FC<BlogPostViewProps> = ({
   onBackToHome,
 }) => {
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    document.title = `${post.metaTitle} | Float`;
-
-    // Dynamically sync meta description and canonical for client-side navigation
-    const descMeta = document.querySelector('meta[name="description"]');
-    if (descMeta) {
-      descMeta.setAttribute('content', post.description);
-    }
-    const canonicalLink = document.querySelector('link[rel="canonical"]');
-    if (canonicalLink) {
-      canonicalLink.setAttribute('href', `https://float.gilla.fun/blog/${post.slug}`);
-    }
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
   }, [post]);
 
   const handleShare = () => {
@@ -55,7 +45,7 @@ export const BlogPostView: React.FC<BlogPostViewProps> = ({
       <header className="sticky top-0 z-40 backdrop-blur-md bg-[#0C0D0E]/80 border-b border-white/5">
         <div className="max-w-4xl mx-auto px-6 h-16 flex items-center justify-between">
           <a
-            href="/blog"
+            href={BLOG_PATH}
             onClick={(e) => {
               if (!e.metaKey && !e.ctrlKey && e.button === 0) {
                 e.preventDefault();
@@ -99,8 +89,13 @@ export const BlogPostView: React.FC<BlogPostViewProps> = ({
             </span>
             <span className="flex items-center gap-1">
               <Calendar className="w-3.5 h-3.5" />
-              <span>{post.date}</span>
+              <time dateTime={post.published}>{formatPostDate(post.published)}</time>
             </span>
+            {post.updated !== post.published && (
+              <span>
+                Updated <time dateTime={post.updated}>{formatPostDate(post.updated)}</time>
+              </span>
+            )}
             <span>&bull;</span>
             <span className="flex items-center gap-1">
               <Clock className="w-3.5 h-3.5" />
@@ -173,7 +168,7 @@ export const BlogPostView: React.FC<BlogPostViewProps> = ({
         {/* Back Link */}
         <div className="mt-12 text-center">
           <a
-            href="/blog"
+            href={BLOG_PATH}
             onClick={(e) => {
               if (!e.metaKey && !e.ctrlKey && e.button === 0) {
                 e.preventDefault();
@@ -195,3 +190,25 @@ export const BlogPostView: React.FC<BlogPostViewProps> = ({
     </div>
   );
 };
+
+export const BlogPostNotFound: React.FC<{ onBackToBlog: () => void }> = ({ onBackToBlog }) => (
+  <div className="min-h-screen bg-[#0C0D0E] text-[#ECEFF4] font-sans antialiased flex items-center justify-center px-6">
+    <main className="max-w-md text-center">
+      <h1 className="text-3xl font-extrabold tracking-tight text-white">Article not found</h1>
+      <p className="mt-3 text-sm text-white/60 leading-relaxed">This link does not match any article. It may be cut short or mistyped.</p>
+      <a
+        href={BLOG_PATH}
+        onClick={(e) => {
+          if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+            e.preventDefault();
+            onBackToBlog();
+          }
+        }}
+        className="mt-6 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-white/10 hover:border-white/20 bg-white/5 hover:bg-white/10 text-sm text-white/80 transition-colors"
+      >
+        <ArrowLeft className="w-4 h-4" />
+        <span>All articles</span>
+      </a>
+    </main>
+  </div>
+);

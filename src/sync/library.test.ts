@@ -408,14 +408,309 @@ describe('switching folders', () => {
     expect(tabs().map(tab => tab.name)).toEqual(['y.md', 'x.md']);
   });
 
-  it('stays put when unsaved text cannot be written', async () => {
+  it('takes unsaved text along when the old folder cannot be written', async () => {
+    const here = memoryDisk({ 'a.md': 'A' });
+    const there = memoryDisk({ 'a.md': 'another A', 'x.md': 'X' });
+    const { library, active, type } = await setup({ disks: { [DIR]: here, '/other': there } });
+    type('A edited');
+    here.failing = true;
+    expect(await library.switchFolder('/other')).toBe(true);
+
+    expect(there.read('a.md')).toBe('another A');
+    expect(there.read('a 2.md')).toBe('A edited');
+    expect(active()).toMatchObject({ name: 'a 2.md', content: 'A edited' });
+    expect(library.getSnapshot().unsaved).toBe(false);
+  });
+
+  it('stays put when neither folder can take the unsaved text', async () => {
     const here = memoryDisk({ 'a.md': 'A' });
     const there = memoryDisk({ 'x.md': 'X' });
     const { library, active, type } = await setup({ disks: { [DIR]: here, '/other': there } });
     type('A edited');
     here.failing = true;
+    there.failing = true;
     expect(await library.switchFolder('/other')).toBe(false);
     expect(active()).toMatchObject({ name: 'a.md', content: 'A edited' });
+  });
+
+  it('saves text typed while the other folder is still being read', async () => {
+    const here = memoryDisk({ 'a.md': 'A' });
+    const there = memoryDisk({ 'x.md': 'X' });
+    const { library, type, tabs } = await setup({ disks: { [DIR]: here, '/other': there } });
+    let release = () => {};
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const scan = there.scan;
+    there.scan = async known => {
+      await gate;
+      return scan(known);
+    };
+
+    const switching = library.switchFolder('/other');
+    await vi.advanceTimersByTimeAsync(0);
+    type('typed during the switch');
+    release();
+    expect(await switching).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    await library.idle();
+
+    expect(here.read('a.md')).toBe('typed during the switch');
+    expect(tabs().map(tab => tab.name)).toEqual(['x.md']);
+  });
+
+  it('remembers each folder\'s tabs and which files Float named', async () => {
+    const here = memoryDisk({ 'keep.md': 'K', 'other.md': 'O' });
+    const there = memoryDisk({ 'x.md': 'X' });
+    const { library, tabs, type, settleIdle } = await setup({ disks: { [DIR]: here, '/other': there } });
+    await library.create();
+    library.close(tabs()[0].id);
+    const before = tabs().map(tab => tab.name);
+
+    expect(await library.switchFolder('/other')).toBe(true);
+    expect(await library.switchFolder(DIR)).toBe(true);
+    expect(tabs().map(tab => tab.name)).toEqual(before);
+
+    type('# Groceries\n');
+    await settleIdle();
+    expect(here.names()).toEqual(['Groceries.md', 'keep.md', 'other.md']);
+  });
+
+  it('treats a path with a trailing slash as the same folder', async () => {
+    const here = memoryDisk({ 'keep.md': 'K', 'other.md': 'O' });
+    const there = memoryDisk({ 'x.md': 'X' });
+    const { library, tabs, type, settleIdle } = await setup({ disks: { [DIR]: here, '/other': there } });
+    await library.create();
+    library.close(tabs()[0].id);
+    const before = tabs().map(tab => tab.name);
+
+    const scans = vi.spyOn(here, 'scan');
+    expect(await library.switchFolder(`${DIR}/`)).toBe(true);
+    expect(scans).not.toHaveBeenCalled();
+
+    expect(await library.switchFolder('/other/')).toBe(true);
+    expect(await library.switchFolder(`${DIR}/`)).toBe(true);
+    expect(tabs().map(tab => tab.name)).toEqual(before);
+
+    type('# Groceries\n');
+    await settleIdle();
+    expect(here.names()).toEqual(['Groceries.md', 'keep.md', 'other.md']);
+  });
+
+  it('does not duplicate the notes it carried when a switch fails part-way and is tried again', async () => {
+    const here = memoryDisk({ 'a.md': 'A', 'b.md': 'B' });
+    const there = memoryDisk({ 'x.md': 'X' });
+    const { library, tabs } = await setup({ disks: { [DIR]: here, '/other': there } });
+    for (const tab of tabs()) library.edit(tab.id, `${tab.name} edited`);
+    here.failing = true;
+    const write = there.write;
+    let refuseB = true;
+    there.write = async (name, content, expected) => {
+      if (refuseB && name.startsWith('b')) throw new Error('disk full');
+      return write(name, content, expected);
+    };
+
+    expect(await library.switchFolder('/other')).toBe(false);
+    expect(await library.switchFolder('/other')).toBe(false);
+    expect(there.names()).toEqual(['a.md', 'x.md']);
+
+    refuseB = false;
+    expect(await library.switchFolder('/other')).toBe(true);
+    expect(there.names()).toEqual(['a.md', 'b.md', 'x.md']);
+    expect(tabs().map(tab => tab.name).sort()).toEqual(['a.md', 'b.md', 'x.md']);
+  });
+});
+
+describe('text kept across a quit', () => {
+  it('lists the text the folder has not taken', async () => {
+    const { disk, library, type } = await setup({ files: { 'a.md': 'one', 'b.md': 'two' } });
+    expect(library.unsavedNotes()).toEqual([]);
+    disk.failing = true;
+    type('typed while offline');
+    await library.flush();
+    const name = library.getSnapshot().tabs.find(tab => tab.content === 'typed while offline')!.name;
+    expect(library.unsavedNotes()).toEqual([{ name, content: 'typed while offline' }]);
+  });
+
+  it('puts kept text back as a note of its own, next to the file it could not reach', async () => {
+    const { disk, library, active } = await setup({ files: { 'a.md': 'one' } });
+    expect(await library.restore([{ name: 'a.md', content: 'typed before the quit' }])).toBe(true);
+    expect(disk.read('a.md')).toBe('one');
+    expect(disk.read('Recovered a.md')).toBe('typed before the quit');
+    expect(active()).toMatchObject({ name: 'Recovered a.md', content: 'typed before the quit' });
+  });
+
+  it('creates nothing when the text is already in the folder, or was already put back', async () => {
+    const { disk, library } = await setup({ files: { 'a.md': 'one' } });
+    const kept = [
+      { name: 'a.md', content: 'one' },
+      { name: 'b.md', content: 'two' },
+    ];
+    expect(await library.restore(kept)).toBe(true);
+    expect(await library.restore(kept)).toBe(true);
+    expect(disk.names()).toEqual(['Recovered b.md', 'a.md']);
+  });
+
+  it('puts nothing back while the folder cannot be written', async () => {
+    const { disk, library } = await setup({ files: { 'a.md': 'one' } });
+    disk.failing = true;
+    expect(await library.restore([{ name: 'a.md', content: 'typed before the quit' }])).toBe(false);
+  });
+});
+
+describe('a folder that cannot be loaded', () => {
+  it('says which folder and why, until it loads', async () => {
+    const disk = memoryDisk({ 'a.md': 'A' });
+    disk.failing = true;
+    const { library } = await setup({ disks: { [DIR]: disk } });
+    expect(library.getSnapshot().loadError).toBe('/notes: disk unavailable');
+
+    disk.failing = false;
+    await library.sync();
+    expect(library.getSnapshot()).toMatchObject({ loaded: true, loadError: null });
+  });
+});
+
+describe('save health', () => {
+  it('is not unsaved while an edit is only waiting for the debounce', async () => {
+    const { library, type } = await setup({ files: { 'a.md': 'one' } });
+    expect(library.getSnapshot().unsaved).toBe(false);
+    type('one two');
+    expect(library.getSnapshot().unsaved).toBe(false);
+  });
+
+  it('reports unsaved text while the folder refuses writes, and clears it once the text is saved', async () => {
+    const { disk, library, type, settleWrite } = await setup({ files: { 'a.md': 'one' } });
+    const notified = vi.fn();
+    library.subscribe(notified);
+    disk.failing = true;
+    type('typed while offline');
+    notified.mockClear();
+    await settleWrite();
+    expect(library.getSnapshot().unsaved).toBe(true);
+    expect(notified).toHaveBeenCalled();
+
+    disk.failing = false;
+    await library.sync();
+    expect(disk.read('a.md')).toBe('typed while offline');
+    expect(library.getSnapshot().unsaved).toBe(false);
+  });
+
+  it('reports unsaved text when the folder cannot even be listed', async () => {
+    const { disk, library, type } = await setup({ files: { 'a.md': 'one' } });
+    type('typed while offline');
+    disk.failing = true;
+    await library.sync();
+    expect(library.getSnapshot().unsaved).toBe(true);
+  });
+
+  it('clears when the file turns out to hold the unsaved text already', async () => {
+    const { disk, library, type, settleWrite } = await setup({ files: { 'a.md': 'one' } });
+    disk.failing = true;
+    type('one two');
+    await settleWrite();
+    disk.failing = false;
+    disk.externalWrite('a.md', 'one two');
+    const notified = vi.fn();
+    library.subscribe(notified);
+    await library.sync();
+    expect(library.getSnapshot().unsaved).toBe(false);
+    expect(notified).toHaveBeenCalled();
+  });
+
+  it('stops reporting a note that was reverted to what the file holds', async () => {
+    const { disk, library, type, settleWrite } = await setup({ files: { 'a.md': 'one' } });
+    disk.failing = true;
+    type('one two');
+    await settleWrite();
+    type('one');
+    expect(library.getSnapshot().unsaved).toBe(false);
+  });
+});
+
+describe('files the folder holds that Float cannot read', () => {
+  it('keeps a note open when its file becomes unreadable instead of treating it as deleted, and says so once', async () => {
+    const { disk, library, events, tabs } = await setup({ files: { 'a.md': 'one', 'b.md': 'two' } });
+    disk.skip('a.md', 'unreadable');
+    await library.sync();
+    await library.sync();
+    expect(events).toEqual([{ type: 'unreadable', title: 'a' }]);
+    expect(tabs().map(tab => tab.name).sort()).toEqual(['a.md', 'b.md']);
+
+    disk.externalWrite('a.md', 'readable again');
+    await library.sync();
+    expect(tabs().find(tab => tab.name === 'a.md')!.content).toBe('readable again');
+  });
+
+  it('does not move a file it can no longer read to the Trash', async () => {
+    const { disk, library, tabs } = await setup({ files: { 'a.md': 'one' } });
+    disk.externalWrite('a.md', 'bytes from another program');
+    disk.skip('a.md', 'unreadable');
+    await library.sync();
+    expect(await library.remove(tabs()[0].id)).toBe(false);
+    expect(disk.trashed).toEqual([]);
+    expect(tabs().map(tab => tab.name)).toEqual(['a.md']);
+  });
+
+  it('does not move a version it has not read to the Trash', async () => {
+    const { disk, library, tabs } = await setup({ files: { 'a.md': 'one' } });
+    disk.externalWrite('a.md', 'edited in another program');
+    expect(await library.remove(tabs()[0].id)).toBe(false);
+    expect(disk.trashed).toEqual([]);
+    expect(disk.read('a.md')).toBe('edited in another program');
+  });
+
+  it('saves text typed over a file that turned unreadable under another name, leaving that file alone', async () => {
+    const { disk, library, events, active, type, settleWrite } = await setup({ files: { 'a.md': 'one' } });
+    disk.externalWrite('a.md', 'bytes from another program');
+    disk.skip('a.md', 'unreadable');
+    type('one two');
+    await settleWrite();
+    await library.sync();
+
+    expect(disk.read('a.md')).toBe('bytes from another program');
+    expect(disk.read('a 2.md')).toBe('one two');
+    expect(active()).toMatchObject({ name: 'a 2.md', content: 'one two' });
+    expect(library.getSnapshot().unsaved).toBe(false);
+    expect(events).toEqual([{ type: 'conflict', title: 'a 2' }]);
+  });
+
+  it('does not list an unreadable file as a note', async () => {
+    const disk = memoryDisk({ 'a.md': 'one', 'binary.md': 'x' });
+    disk.skip('binary.md', 'unreadable');
+    const { library } = await setup({ disks: { [DIR]: disk } });
+    expect(library.getSnapshot().all.map(note => note.name)).toEqual(['a.md']);
+  });
+
+  it('keeps a note that outgrew the size limit, in this session and after a restart', async () => {
+    const storage = memoryStorage();
+    const disk = memoryDisk({ 'a.md': 'one', 'b.md': 'two' }, { maxBytes: 100 });
+    const first = await setup({ disks: { [DIR]: disk }, storage });
+    first.library.activate(first.tabs().find(tab => tab.name === 'a.md')!.id);
+    const long = 'x'.repeat(200);
+    first.type(long);
+    await first.settleWrite();
+    await first.library.sync();
+    expect(first.events).toEqual([]);
+    expect(first.active()).toMatchObject({ name: 'a.md', content: long });
+
+    disk.externalWrite('a.md', long + ' and more');
+    await first.library.sync();
+    expect(first.active().content).toBe(long + ' and more');
+
+    const second = await setup({ disks: { [DIR]: disk }, storage });
+    expect(second.active()).toMatchObject({ name: 'a.md', content: long + ' and more' });
+  });
+
+  it('moves to the next free name when a new note\'s name is held by a file it cannot read', async () => {
+    const disk = memoryDisk({ 'keep.md': 'K', 'Untitled.md': 'x', 'Groceries.md': 'x' });
+    disk.skip('Untitled.md', 'unreadable');
+    disk.skip('Groceries.md', 'unreadable');
+    const { library, active, type, settleIdle } = await setup({ disks: { [DIR]: disk } });
+    expect(await library.create()).toBe(true);
+    expect(active().name).toBe('Untitled 2.md');
+
+    type('# Groceries\n');
+    await settleIdle();
+    expect(active().name).toBe('Groceries 2.md');
   });
 });
 
@@ -468,5 +763,36 @@ describe('migrating notes kept in localStorage', () => {
     type('# New\n');
     await settleIdle();
     expect(disk.names()).toEqual(['New.md']);
+  });
+});
+
+describe('following a title while another program edits the file', () => {
+  it('does not rename a version it has not read, so the other edit is not hidden and overwritten', async () => {
+    const { disk, library, active, type, settleWrite, settleIdle } = await setup({ files: { 'keep.md': 'K' } });
+    await library.create();
+    type('# Draft\nmine\n');
+    await settleWrite();
+    disk.externalWrite('Untitled.md', '# Draft\nmine\nadded in another editor\n');
+    await settleIdle();
+
+    await library.sync();
+    expect(active().content).toBe('# Draft\nmine\nadded in another editor\n');
+    type('# Draft\nmine\nadded in another editor\nmore from Float\n');
+    await settleIdle();
+    expect(disk.names().map(name => disk.read(name)).join('')).toContain('added in another editor');
+    expect(disk.names()).toEqual(['Draft.md', 'keep.md']);
+  });
+
+  it('tries the rename again once it has read the version that made it stop', async () => {
+    const { disk, library, type, settleWrite, settleIdle } = await setup({ files: { 'keep.md': 'K' } });
+    await library.create();
+    type('# Groceries\n');
+    await settleWrite();
+    disk.touch('Untitled.md');
+    await settleIdle();
+    expect(disk.names()).toEqual(['Untitled.md', 'keep.md']);
+
+    await library.sync();
+    expect(disk.names()).toEqual(['Groceries.md', 'keep.md']);
   });
 });

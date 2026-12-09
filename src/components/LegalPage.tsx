@@ -1,7 +1,7 @@
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
 
-const LAST_UPDATED = '2026-11-02';
+export const LEGAL_UPDATED = '2026-12-09';
 const CONTACT_URL = 'https://github.com/Rohithgilla12/float/issues';
 
 interface LegalPageProps {
@@ -50,7 +50,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({ onBackToHome }) => (
     <main className="max-w-3xl mx-auto px-6 py-16 space-y-16">
       <div>
         <h1 className="text-4xl font-extrabold tracking-tight text-white">Privacy, terms, and refunds</h1>
-        <p className="mt-3 text-[14px] text-white/40">Last updated {LAST_UPDATED}. Plain language on purpose.</p>
+        <p className="mt-3 text-[14px] text-white/40">Last updated {LEGAL_UPDATED}. Plain language on purpose.</p>
         <nav className="mt-6 flex gap-5 text-[14px] text-amber-400">
           <a href="#privacy">Privacy</a>
           <a href="#terms">Terms</a>
@@ -60,8 +60,9 @@ export const LegalPage: React.FC<LegalPageProps> = ({ onBackToHome }) => (
 
       <Section id="privacy" title="Privacy">
         <p>Float has no accounts and no servers of its own. Your notes are written as Markdown files to a folder on your Mac that you choose. The app never uploads them anywhere.</p>
-        <p>The app makes two kinds of network request. When it starts, it asks GitHub whether a newer version exists. If you activate a licence, it validates the key with Dodo Payments and rechecks it about once a week; that request contains the key and a device name. Neither request contains anything from your notes.</p>
+        <p>The app makes two kinds of network request. When it starts, and when you choose Check for updates, it asks GitHub whether a newer version exists, and it downloads an update from GitHub only when you install one. If you activate a licence, it validates the key with Dodo Payments and rechecks it about once a week; that request contains the key and a device name. Neither request contains anything from your notes. Its fonts are built in, so it does not contact a font service.</p>
         <p>This website sets no cookies. It counts page views and clicks on the Download and Buy buttons with Umami, a cookieless analytics tool I host myself. Umami records the page, the referring site, the browser, the device type, and an approximate location, and it does not store your IP address. Browsers that send Do Not Track are not counted.</p>
+        <p>The site serves its own fonts, video, and images. The home page asks GitHub's public API for the star count and the latest download link, so GitHub sees your IP address for those two requests. The live demo on the home page keeps what you type in your browser's local storage and never sends it anywhere.</p>
         <p>If you buy, Dodo Payments collects the details needed to take payment and issue a receipt under their own privacy policy, and shares your email and order with me so I can send the licence key and support you.</p>
       </Section>
 

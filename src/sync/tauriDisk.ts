@@ -1,4 +1,5 @@
-import { Disk, DiskEntry, DiskText, FileStamp, WriteResult } from './types';
+import { RecoveryStore } from './recovery';
+import { Disk, DiskEntry, DiskText, FileStamp, RecoveredNote, WriteResult } from './types';
 
 interface WriteOutcome {
   ok: boolean;
@@ -18,7 +19,13 @@ export function tauriDisk(dir: string): Disk {
       const outcome = await call<WriteOutcome>('write_note', { dir, name, content, expected });
       return outcome.ok && outcome.stamp ? { ok: true, stamp: outcome.stamp } : { ok: false, disk: outcome.disk };
     },
-    rename: (from, to) => call<FileStamp>('rename_note', { dir, from, to }),
-    trash: name => call<void>('trash_note', { dir, name }),
+    rename: (from, to, expected) => call<void>('rename_note', { dir, from, to, expected }),
+    trash: (name, expected) => call<void>('trash_note', { dir, name, expected }),
   };
 }
+
+/** The recovery copy lives in the app's own data folder, which stays reachable when the notes folder is not. */
+export const tauriRecovery: RecoveryStore = {
+  load: () => call<RecoveredNote[]>('load_recovery', {}),
+  save: notes => call<void>('save_recovery', { notes }),
+};

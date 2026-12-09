@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   Copy,
   Pin,
@@ -24,9 +24,13 @@ import {
 import { isThemeUnlocked, PRO_PRICE } from '../utils/license';
 import { ThemeId, THEMES } from '../types/theme';
 import { haptics } from '../utils/audioHaptics';
-import { searchNotes, Searchable } from '../sync/search';
+import { searchNotes } from '../sync/search';
+import type { LibraryNote } from '../sync/library';
+import { isTauri } from '../utils/updater';
+import { browseNotes, DANGER_CATEGORY, NOTES_CATEGORY, rankPaletteItems } from './paletteRank';
 
-const NOTES_CATEGORY = 'Notes';
+const RECENT_NOTES = 5;
+const DELETE_CONFIRM = isTauri ? 'Press ↵ again to move it to the Trash' : 'Press ↵ again to delete it';
 
 interface CommandPaletteModalProps {
   isOpen: boolean;
@@ -54,8 +58,11 @@ interface CommandPaletteModalProps {
   soundsOn?: boolean;
   onToggleSounds?: () => void;
   onCheckForUpdates?: () => void;
-  notes?: readonly Searchable[];
+  notes?: readonly LibraryNote[];
   onOpenNote?: (name: string) => void;
+  activeNoteId: string;
+  /** Opened from the header's hidden-tabs button, so the notes come before the actions. */
+  tabsFirst?: boolean;
 }
 
 interface ActionItem {
@@ -96,21 +103,59 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onCheckForUpdates,
   notes,
   onOpenNote,
+  activeNoteId,
+  tabsFirst = false,
 }) => {
   const proTag = isPro ? undefined : 'Pro';
   const [search, setSearch] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [viewingThemes, setViewingThemes] = useState(false);
+  // The note a first press of Delete armed. Switching tabs underneath disarms it.
+  const [armedDelete, setArmedDelete] = useState<string | null>(null);
+  const confirmingDelete = armedDelete === activeNoteId;
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const selectedByPointer = useRef(false);
+  const lastPointer = useRef<{ x: number; y: number } | null>(null);
+  const listId = useId();
+  const optionId = (idx: number) => `${listId}-opt-${idx}`;
 
-  useEffect(() => {
+  // A layout effect so the stale query never paints and the first keystroke lands in the input.
+  useLayoutEffect(() => {
     if (isOpen) {
       setSearch('');
       setSelectedIndex(0);
       setViewingThemes(false);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      setArmedDelete(null);
+      inputRef.current?.focus();
     }
   }, [isOpen]);
+
+  const select = (idx: number) => {
+    setSelectedIndex(idx);
+    setArmedDelete(null);
+  };
+
+  const showThemes = (on: boolean) => {
+    setViewingThemes(on);
+    setSearch('');
+    select(0);
+  };
+
+  // App owns Esc. In the theme view the palette takes it first, in the capture phase, to step back instead of closing.
+  useEffect(() => {
+    if (!isOpen || !viewingThemes) return;
+    const stepBack = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setViewingThemes(false);
+      setSearch('');
+      setSelectedIndex(0);
+    };
+    window.addEventListener('keydown', stepBack, true);
+    return () => window.removeEventListener('keydown', stepBack, true);
+  }, [isOpen, viewingThemes]);
 
   const licensingActions: ActionItem[] = onOpenLicense
     ? [
@@ -130,7 +175,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           : {
               id: 'upgrade-pro',
               label: `Unlock Float Pro (${PRO_PRICE})`,
-              description: 'All themes, unlimited notes, image cards, ghost and zen modes, custom folder',
+              description: 'All themes, unlimited tabs, image cards, ghost and zen modes, custom folder',
               icon: <Key className="w-4 h-4 text-amber-400" />,
               category: 'Float Pro',
               action: () => {
@@ -223,7 +268,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: 'copy',
       label: 'Copy as Markdown',
       description: 'Copy the whole note to the clipboard',
-      shortcut: '⌘C',
       icon: <Copy className="w-4 h-4 text-emerald-400" />,
       category: 'Primary Actions',
       action: () => {
@@ -247,14 +291,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: 'theme',
       label: 'Change theme',
       description: `Current: ${THEMES[currentTheme].name}`,
-      shortcut: '⌥T',
       icon: <Palette className="w-4 h-4 text-purple-400" />,
       category: 'Preferences',
-      action: () => {
-        setViewingThemes(true);
-        setSearch('');
-        setSelectedIndex(0);
-      },
+      action: () => showThemes(true),
     },
     ...(onToggleThemeMode
       ? [
@@ -317,7 +356,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       id: 'export',
       label: 'Export as .md',
       description: 'Save this note as a Markdown file',
-      shortcut: '⌘E',
       icon: <FileDown className="w-4 h-4 text-sky-400" />,
       category: 'Note Management',
       action: () => {
@@ -328,11 +366,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     {
       id: 'delete',
       label: 'Delete note',
-      description: 'Move this note and its file to the Trash',
-      shortcut: '⌘⌫',
+      description: confirmingDelete
+        ? DELETE_CONFIRM
+        : isTauri
+          ? 'Move this note and its file to the Trash'
+          : 'Delete this note',
       icon: <Trash2 className="w-4 h-4 text-rose-400" />,
-      category: 'Danger',
+      category: DANGER_CATEGORY,
       action: () => {
+        if (!confirmingDelete) {
+          setArmedDelete(activeNoteId);
+          return;
+        }
         onDeleteNote();
         onClose();
       },
@@ -340,9 +385,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   ];
 
   const themeActions: ActionItem[] = Object.values(THEMES).map(t => ({
-    id: t.id,
+    id: `theme:${t.id}`,
     label: t.name,
-    description: `${t.isDark ? 'Dark' : 'Light'}. ${t.tagline}`,
+    description: `${t.isDark ? 'Dark' : 'Light'} theme. ${t.tagline}`,
     shortcut: t.id === currentTheme ? 'Active' : isThemeUnlocked(t.id, !!isPro) ? undefined : 'Pro',
     icon: isThemeUnlocked(t.id, !!isPro) ? (
       <span
@@ -360,17 +405,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     },
   }));
 
-  const activeList = viewingThemes ? themeActions : mainActions;
-  const matchingActions = activeList.filter(
-    a =>
-      a.label.toLowerCase().includes(search.toLowerCase()) ||
-      a.description.toLowerCase().includes(search.toLowerCase())
-  );
-
-  const noteHits = useMemo(
-    () => (notes && onOpenNote && !viewingThemes ? searchNotes(notes, search) : []),
-    [notes, onOpenNote, viewingThemes, search]
-  );
+  const query = search.trim();
+  const noteHits = useMemo(() => {
+    if (!notes || !onOpenNote || viewingThemes) return [];
+    if (query) return searchNotes(notes, query);
+    return browseNotes(notes, activeNoteId, RECENT_NOTES).map(note => ({
+      name: note.name,
+      title: note.title,
+      snippet: note.tabId ? 'Open tab' : '',
+    }));
+  }, [notes, onOpenNote, viewingThemes, query, activeNoteId]);
   const noteActions: ActionItem[] = noteHits.map(hit => ({
     id: `note:${hit.name}`,
     label: hit.title,
@@ -382,43 +426,42 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onClose();
     },
   }));
-  const filteredActions = [...matchingActions, ...noteActions];
+  const listItems = (): ActionItem[] => {
+    if (viewingThemes) return rankPaletteItems(themeActions, [], search);
+    // Themes can be found by name from the top level too, once something is typed.
+    if (query) return rankPaletteItems([...mainActions, ...themeActions], noteActions, query);
+    return tabsFirst ? [...noteActions, ...mainActions] : rankPaletteItems(mainActions, noteActions, '');
+  };
+  const filteredActions = listItems();
+  const hasResults = filteredActions.length > 0;
 
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [search, viewingThemes]);
+  // Follows keyboard moves and new queries. A row chosen by the pointer is already under it.
+  useLayoutEffect(() => {
+    if (selectedByPointer.current) {
+      selectedByPointer.current = false;
+      return;
+    }
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIndex, search, viewingThemes]);
 
-  // Keyboard navigation
-  useEffect(() => {
-    if (!isOpen) return;
+  const run = (item: ActionItem | undefined) => {
+    if (!item) return;
+    haptics.playClick();
+    item.action();
+  };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSelectedIndex(prev => (prev + 1) % (filteredActions.length || 1));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSelectedIndex(prev => (prev - 1 + filteredActions.length) % (filteredActions.length || 1));
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        if (filteredActions[selectedIndex]) {
-          haptics.playClick();
-          filteredActions[selectedIndex].action();
-        }
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (viewingThemes) {
-          setViewingThemes(false);
-        } else {
-          onClose();
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, filteredActions, selectedIndex, viewingThemes, onClose]);
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!hasResults) return;
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      select((selectedIndex + step + filteredActions.length) % filteredActions.length);
+    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      // A held Enter repeats, and would confirm a delete before its prompt could be read.
+      if (!e.repeat) run(filteredActions[selectedIndex]);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -427,16 +470,35 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {/* Click outside to dismiss */}
       <div className="absolute inset-0" onClick={onClose} />
 
-      <div className="morph-palette-container relative w-full max-w-md rounded-2xl bg-[var(--bg-window-solid)] border border-[var(--border-highlight)] shadow-2xl overflow-hidden flex flex-col z-10">
-        
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        onMouseDown={e => {
+          // Keeps focus in the search field, which owns the arrow and Enter keys.
+          if (e.target !== inputRef.current) e.preventDefault();
+        }}
+        className="morph-palette-container relative w-full max-w-md rounded-2xl bg-[var(--bg-window-solid)] border border-[var(--border-highlight)] shadow-2xl overflow-hidden flex flex-col z-10"
+      >
+
         {/* Search Header */}
         <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center gap-3">
           <Search className="w-4 h-4 text-[var(--accent-color)]" />
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-label={viewingThemes ? 'Search themes' : 'Search commands and notes'}
+            aria-autocomplete="list"
+            aria-expanded={hasResults}
+            aria-controls={hasResults ? listId : undefined}
+            aria-activedescendant={hasResults ? optionId(selectedIndex) : undefined}
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={e => {
+              setSearch(e.target.value);
+              select(0);
+            }}
+            onKeyDown={handleKeyDown}
             placeholder={viewingThemes ? 'Search themes' : 'Type a command or search notes'}
             className="bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none w-full font-sans"
           />
@@ -447,10 +509,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
         {/* Breadcrumb if in theme picker */}
         {viewingThemes && (
-          <div className="px-4 py-1.5 bg-black/5 dark:bg-white/5 border-b border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)] flex items-center justify-between">
+          <div className="px-4 py-1.5 bg-[var(--bg-surface-hover)] border-b border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)] flex items-center justify-between">
             <span>Themes</span>
             <button
-              onClick={() => setViewingThemes(false)}
+              onClick={() => showThemes(false)}
               className="text-[var(--accent-color)] hover:underline"
             >
               &larr; Back
@@ -459,31 +521,55 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         )}
 
         {/* List of Actions */}
-        <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
-          {filteredActions.length === 0 ? (
-            <div className="py-6 text-center text-xs text-[var(--text-muted)] font-mono">
-              Nothing matches
-            </div>
-          ) : (
-            filteredActions.map((item, idx) => {
+        {!hasResults ? (
+          <div className="py-6 text-center text-xs text-[var(--text-muted)] font-mono">
+            Nothing matches
+          </div>
+        ) : (
+          <div
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            aria-label={viewingThemes ? 'Themes' : 'Commands and notes'}
+            className="max-h-72 overflow-y-auto p-1.5 space-y-0.5"
+          >
+            {filteredActions.map((item, idx) => {
               const isSelected = idx === selectedIndex;
-              const startsNotes = item.category === NOTES_CATEGORY && filteredActions[idx - 1]?.category !== NOTES_CATEGORY;
+              const isNote = item.category === NOTES_CATEGORY;
+              const prev = filteredActions[idx - 1];
+              const section = (prev ? (prev.category === NOTES_CATEGORY) !== isNote : isNote)
+                ? isNote ? 'Notes' : 'Actions'
+                : null;
               return (
                 <React.Fragment key={item.id}>
-                {startsNotes && (
-                  <div className="px-3 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
-                    Notes
+                {section && (
+                  <div
+                    role="presentation"
+                    className="px-3 pt-2 pb-1 text-[10px] font-mono uppercase tracking-wider text-[var(--text-muted)]"
+                  >
+                    {section}
                   </div>
                 )}
                 <div
-                  onClick={() => {
-                    haptics.playClick();
-                    item.action();
+                  id={optionId(idx)}
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={e => {
+                    // The second click of a double click would confirm a delete the first one armed.
+                    if (e.detail <= 1) run(item);
                   }}
-                  onMouseEnter={() => setSelectedIndex(idx)}
+                  onMouseMove={e => {
+                    // WebKit sends a mousemove with an unchanged position when the list scrolls under a resting pointer.
+                    const last = lastPointer.current;
+                    if (last && last.x === e.clientX && last.y === e.clientY) return;
+                    lastPointer.current = { x: e.clientX, y: e.clientY };
+                    if (idx === selectedIndex) return;
+                    selectedByPointer.current = true;
+                    select(idx);
+                  }}
                   className={`flex items-center justify-between px-3 py-2 rounded-xl cursor-pointer transition-colors ${
                     isSelected
-                      ? 'bg-[var(--accent-glow)] text-[var(--text-primary)] border border-[var(--accent-color)]/30 font-medium'
+                      ? 'bg-[var(--accent-glow)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-color)_30%,transparent)] font-medium'
                       : 'hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] border border-transparent'
                   }`}
                 >
@@ -491,15 +577,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     <span
                       className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
                         isSelected
-                          ? 'bg-[var(--accent-color)]/20'
-                          : 'bg-black/5 dark:bg-white/5'
+                          ? 'bg-[color-mix(in_srgb,var(--accent-color)_20%,transparent)]'
+                          : 'bg-[var(--bg-surface-hover)]'
                       }`}
                     >
                       {item.icon}
                     </span>
                     <div className="truncate">
                       <div className="text-xs truncate">{item.label}</div>
-                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      <div className={`text-[11px] truncate ${isSelected ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'}`}>
                         {item.description}
                       </div>
                     </div>
@@ -520,9 +606,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 </div>
                 </React.Fragment>
               );
-            })
-          )}
-        </div>
+            })}
+          </div>
+        )}
 
         {/* Footer Shortcut Helper */}
         <div className="px-4 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-mono text-[var(--text-muted)] flex items-center justify-between">

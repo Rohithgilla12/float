@@ -14,24 +14,18 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import App from '../App';
-import { BLOG_POSTS } from '../data/blogPosts';
+import { BLOG_PATH, BLOG_POSTS, LEGAL_PATH, postPath } from '../data/blogPosts';
 import {
   DODO_CHECKOUT_URL,
+  DOWNLOAD_URL,
   PRO_FEATURES,
   PRO_PRICE,
-  PRO_PRICE_CENTS,
   FREE_NOTE_LIMIT,
-  formatUsd,
   openExternalLink,
 } from '../utils/license';
-import { salePriceCents } from '../data/sale';
-import { useLiveSale } from '../hooks/useLiveSale';
-import { CopyCodeButton } from './CopyCodeButton';
-import { SaleBanner } from './SaleBanner';
 
 const INTRO_VIDEO_URL = 'https://float.gilla.fun/float-intro.mp4';
 const GITHUB_URL = 'https://github.com/Rohithgilla12/float';
-const LATEST_RELEASE_URL = `${GITHUB_URL}/releases/latest`;
 
 const NAV_LINKS = [
   { href: '#features', label: 'Features' },
@@ -69,7 +63,7 @@ const EXTRAS: Array<[string, boolean]> = [
 const FAQ: Array<[string, string]> = [
   [
     'Which Macs does Float run on?',
-    'Apple Silicon Macs (M1 or later) on macOS 11 Big Sur or newer. There is no Intel build yet. If you need one, open an issue on GitHub and I will prioritise it by demand.',
+    'Any Mac on macOS 11 Big Sur or newer, Apple Silicon or Intel. Each release is one universal build.',
   ],
   [
     'Is the app signed?',
@@ -81,7 +75,7 @@ const FAQ: Array<[string, string]> = [
   ],
   [
     'What is free and what is Pro?',
-    `Free gives you the whole writing experience: summon, pin, live Markdown, slash commands, inline maths, ⌘K, plain-file storage, and ${FREE_NOTE_LIMIT} note tabs. Pro adds unlimited tabs, all six themes, image cards, ghost mode, zen mode, and a custom notes folder. One payment, every Mac you own.`,
+    `Free gives you the whole writing experience: summon, pin, live Markdown, slash commands, inline maths, ⌘K, plain-file storage, and ${FREE_NOTE_LIMIT} note tabs. Pro adds unlimited tabs, all six themes, image cards, ghost mode, zen mode, and a custom notes folder. One payment, no subscription. To move Pro to another Mac, release the key in Settings.`,
   ],
   [
     'Can I build it myself?',
@@ -140,7 +134,7 @@ function useGitHubStars(repo: string) {
 }
 
 function useLatestDmg() {
-  const [url, setUrl] = useState(LATEST_RELEASE_URL);
+  const [url, setUrl] = useState(DOWNLOAD_URL);
   useEffect(() => {
     let cancelled = false;
     fetch('https://api.github.com/repos/Rohithgilla12/float/releases/latest')
@@ -291,12 +285,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const stars = useGitHubStars('Rohithgilla12/float');
   const dmgUrl = useLatestDmg();
-  const sale = useLiveSale();
-  const price = sale ? formatUsd(salePriceCents(PRO_PRICE_CENTS, sale.percentOff)) : PRO_PRICE;
 
   const handleBuy = () => openExternalLink(DODO_CHECKOUT_URL);
   const handleGitHub = () => openExternalLink(GITHUB_URL);
-  const scrollToFilm = () => document.getElementById('film')?.scrollIntoView({ behavior: 'smooth' });
+  const scrollToFilm = () => {
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    document.getElementById('film')?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' });
+  };
 
   const downloadButton = (placement: string, extra = '') => (
     <a
@@ -317,7 +312,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       data-umami-event-placement={placement}
       className={`inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-400 hover:bg-amber-300 text-black font-semibold transition-all active:scale-[0.98] cursor-pointer ${extra}`}
     >
-      <span>Unlock Pro · {price}</span>
+      <span>Unlock Pro · {PRO_PRICE}</span>
     </button>
   );
 
@@ -326,8 +321,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
         <div className="absolute -top-48 left-1/2 -translate-x-1/2 w-[1000px] h-[520px] bg-gradient-to-b from-amber-500/10 to-transparent blur-3xl" />
       </div>
-
-      {sale && <SaleBanner sale={sale} />}
 
       <header className="sticky top-0 z-40 backdrop-blur-md bg-[#0C0D0E]/80 border-b border-white/5">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
@@ -341,7 +334,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <a key={l.href} href={l.href} className="hover:text-white transition-colors">{l.label}</a>
             ))}
             {onOpenBlog && (
-              <a href="/blog" onClick={routeClick(onOpenBlog)} className="hover:text-white transition-colors">Blog</a>
+              <a href={BLOG_PATH} onClick={routeClick(onOpenBlog)} className="hover:text-white transition-colors">Blog</a>
             )}
             <a href={GITHUB_URL} onClick={e => { e.preventDefault(); handleGitHub(); }} className="hover:text-white transition-colors inline-flex items-center gap-1.5">
               <Github className="w-3.5 h-3.5" />
@@ -373,7 +366,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {NAV_LINKS.map(l => (
               <a key={l.href} href={l.href} onClick={() => setMenuOpen(false)} className="py-2.5">{l.label}</a>
             ))}
-            {onOpenBlog && <a href="/blog" onClick={routeClick(() => { setMenuOpen(false); onOpenBlog(); })} className="py-2.5">Blog</a>}
+            {onOpenBlog && <a href={BLOG_PATH} onClick={routeClick(() => { setMenuOpen(false); onOpenBlog(); })} className="py-2.5">Blog</a>}
             <a href={GITHUB_URL} className="py-2.5">GitHub</a>
           </nav>
         )}
@@ -399,7 +392,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </button>
           </div>
           <p className="mt-4 text-[13px] text-white/40">
-            Free to use · Pro unlock {price}, once · macOS 11+ · Open source (MIT)
+            Free to use · Pro unlock {PRO_PRICE}, once · macOS 11+ · Open source (MIT)
           </p>
         </div>
 
@@ -407,7 +400,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="hidden md:block relative h-[600px]">
             <DesktopBackdrop />
             <div className="absolute right-10 top-16 w-[560px] h-[460px] rounded-2xl shadow-[0_40px_90px_-20px_rgba(0,0,0,0.95),0_0_0_1px_rgba(255,255,255,0.12)] overflow-hidden text-left">
-              <App />
+              <App embedded />
             </div>
             <div className="absolute left-10 bottom-8 max-w-xs text-left">
               <p className="text-sm text-white/80 font-medium">This one is live.</p>
@@ -541,8 +534,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <section id="pricing" className="relative z-10 py-24 px-6 max-w-4xl mx-auto">
         <div className="text-center mb-12">
           <SectionLabel>Pricing</SectionLabel>
-          <h2 className="mt-3 text-3xl sm:text-4xl font-bold tracking-tight text-white">Free to use. {price} to unlock Pro.</h2>
-          <p className="mt-3 text-[15px] text-white/55">One payment, no subscription, every Mac you own. The code is MIT-licensed on GitHub.</p>
+          <h2 className="mt-3 text-3xl sm:text-4xl font-bold tracking-tight text-white">Free to use. {PRO_PRICE} to unlock Pro.</h2>
+          <p className="mt-3 text-[15px] text-white/55">One payment, no subscription. The code is MIT-licensed on GitHub.</p>
         </div>
 
         <div className="grid md:grid-cols-5 gap-6 items-stretch">
@@ -581,13 +574,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
               <h3 className="font-bold text-xl text-white whitespace-nowrap">Float Pro</h3>
               <div className="flex items-baseline gap-1.5">
-                {sale && (
-                  <s className="mr-1 text-lg font-semibold text-white/35 decoration-white/40">
-                    <span className="sr-only">Was </span>
-                    {PRO_PRICE}
-                  </s>
-                )}
-                <span className="text-4xl font-extrabold text-white">{price}</span>
+                <span className="text-4xl font-extrabold text-white">{PRO_PRICE}</span>
                 <span className="text-[13px] text-white/45">once</span>
               </div>
             </div>
@@ -604,13 +591,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </li>
             </ul>
             <div className="mt-8">
-              {sale && (
-                <p className="mb-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 rounded-2xl border border-amber-500/25 bg-amber-400/[0.06] px-4 py-3 text-[13px] text-amber-100/85">
-                  <span>Black Friday, {sale.percentOff}% off. Enter</span>
-                  <CopyCodeButton code={sale.code} placement="pricing" />
-                  <span>at checkout.</span>
-                </p>
-              )}
               {proButton('pricing', 'w-full py-3.5 text-[15px]')}
             </div>
             <p className="mt-3 text-center text-[12px] text-white/35">Key arrives by email. Paste it in the app under Settings. Checkout and tax by Dodo Payments.</p>
@@ -659,7 +639,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <h2 className="mt-3 text-3xl font-bold tracking-tight text-white">Guides for Mac note-takers.</h2>
           </div>
           {onOpenBlog && (
-            <a href="/blog" onClick={routeClick(onOpenBlog)} className="text-[14px] text-amber-400 hover:text-amber-300 inline-flex items-center gap-1.5 cursor-pointer">
+            <a href={BLOG_PATH} onClick={routeClick(onOpenBlog)} className="text-[14px] text-amber-400 hover:text-amber-300 inline-flex items-center gap-1.5 cursor-pointer">
               All articles <ArrowRight className="w-4 h-4" />
             </a>
           )}
@@ -668,7 +648,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           {BLOG_POSTS.slice(0, 3).map(post => (
             <a
               key={post.slug}
-              href={`/blog/${post.slug}`}
+              href={postPath(post.slug)}
               onClick={routeClick(() => (onSelectBlogPost ? onSelectBlogPost(post.slug) : onOpenBlog?.()))}
               className="p-6 rounded-2xl border border-white/10 hover:border-white/20 hover:bg-white/[0.03] transition-colors flex flex-col group no-underline text-inherit"
             >
@@ -687,7 +667,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">Ready when you are. <span className="text-white/40">⌥ Space.</span></h2>
         <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
           {downloadButton('closing', 'px-7 py-3.5 text-[15px]')}
-          <button onClick={handleBuy} data-umami-event="buy-pro" data-umami-event-placement="closing" className="px-5 py-3.5 text-[15px] text-white/70 hover:text-white cursor-pointer">Or unlock Pro · {price}</button>
+          <button onClick={handleBuy} data-umami-event="buy-pro" data-umami-event-placement="closing" className="px-5 py-3.5 text-[15px] text-white/70 hover:text-white cursor-pointer">Or unlock Pro · {PRO_PRICE}</button>
         </div>
       </section>
 
@@ -695,11 +675,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <p>© {new Date().getFullYear()} Rohith Gilla. Payments by Dodo Payments Inc., merchant of record.</p>
           <nav className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
-            {onOpenBlog && <a href="/blog" onClick={routeClick(onOpenBlog)} className="hover:text-white cursor-pointer">Blog</a>}
+            {onOpenBlog && <a href={BLOG_PATH} onClick={routeClick(onOpenBlog)} className="hover:text-white cursor-pointer">Blog</a>}
             <a href={GITHUB_URL} className="hover:text-white">GitHub</a>
-            <a href="/legal#privacy" className="hover:text-white">Privacy</a>
-            <a href="/legal#terms" className="hover:text-white">Terms</a>
-            <a href="/legal#refunds" className="hover:text-white">Refunds</a>
+            <a href={`${LEGAL_PATH}#privacy`} className="hover:text-white">Privacy</a>
+            <a href={`${LEGAL_PATH}#terms`} className="hover:text-white">Terms</a>
+            <a href={`${LEGAL_PATH}#refunds`} className="hover:text-white">Refunds</a>
             <a href="https://gilla.fun" className="hover:text-white">gilla.fun</a>
           </nav>
         </div>

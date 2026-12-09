@@ -1,35 +1,58 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bold, Code2, Italic, Strikethrough } from 'lucide-react';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { markdownKeymap, markdownLanguage, pasteURLAsLink } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
-import { Annotation, EditorSelection, EditorState, Prec } from '@codemirror/state';
+import { EditorSelection, EditorState, Prec, Text } from '@codemirror/state';
 import { EditorView, drawSelection, keymap, placeholder } from '@codemirror/view';
-import { contentStart, livePreview } from '../editor/livePreview';
+import {
+  applyDiskText,
+  diskText,
+  editorKeymap,
+  fromDisk,
+  insideCode,
+  lineBreakOf,
+  toggleTask,
+  undoHistory,
+  wrapSelection,
+} from '../editor/commands';
+import { contentStart, livePreview, previewFocus } from '../editor/livePreview';
+import { applySlashCommand, rankSlashCommands, slashQueryAt } from '../editor/slashCommands';
 import { SlashCommand } from '../types/note';
-import { SlashCommandMenu } from './SlashCommandMenu';
+import { SlashCommandMenu, SlashMenuPlacement } from './SlashCommandMenu';
 import { haptics } from '../utils/audioHaptics';
 import { evaluateMathExpression } from '../utils/mathEvaluator';
 import { DEFAULT_TEXT_SIZE } from '../utils/textSize';
 
 interface NoteEditorProps {
-  /** Identifies the note. A new id starts a fresh undo history and restores that note's caret. */
+  /** Identifies the note. Each id keeps its own undo history, caret and scroll position. */
   noteId: string;
   content: string;
   onChange: (content: string) => void;
   onTaskCheckBurst?: (x: number, y: number) => void;
   textSize?: number;
+  /** Set for the demo on the marketing page, where the editor must not take focus or keys from the page. */
+  embedded?: boolean;
+}
+
+interface SlashMenu {
+  /** Where the slash sits. The filter is the note text between it and the caret. */
+  pos: number;
+  query: string;
+  index: number;
+  /** The arrow keys moved `index` last, so the list should scroll to it. */
+  byKeys: boolean;
+  placement: SlashMenuPlacement;
 }
 
 type InlineFormat = 'bold' | 'italic' | 'code' | 'strike';
 
 const FORMAT_MARKERS: Record<InlineFormat, string> = { bold: '**', italic: '*', code: '`', strike: '~~' };
-const BLOCK_PREFIX = /^\s*(?:#{1,6} |[-*+] (?:\[[ xX]\] )?|>\s*(?:💡\s*\*\*Note:\*\*\s*|\[![A-Za-z]+\]\s*)?)/;
-const TASK_MARKER = /^(\s*[-*+] \[)([ xX])\]/;
 const SLASH_MENU_WIDTH = 288;
-const SLASH_MENU_HEIGHT = 300;
-
-const fromDisk = Annotation.define<boolean>();
+const SLASH_LIST_HEIGHT = 256;
+// Padding and border around the list, plus the gap kept to the window edge.
+const SLASH_MENU_CHROME = 22;
+// Undo history is kept for this many notes besides the one on screen.
+const PARKED_NOTES = 24;
 
 const theme = EditorView.theme({
   '&': {
@@ -53,21 +76,6 @@ const theme = EditorView.theme({
   },
   '.cm-placeholder': { color: 'var(--text-muted)' },
 });
-
-function wrapSelection(view: EditorView, marker: string): boolean {
-  const { from, to } = view.state.selection.main;
-  if (from === to) return false;
-  view.dispatch({
-    changes: [
-      { from, insert: marker },
-      { from: to, insert: marker },
-    ],
-    selection: EditorSelection.cursor(to + marker.length * 2),
-    userEvent: 'input',
-  });
-  view.focus();
-  return true;
-}
 
 function indentLine(view: EditorView): boolean {
   const { head } = view.state.selection.main;
@@ -107,14 +115,25 @@ function leaveCodeBlock(view: EditorView): boolean {
   return true;
 }
 
-/** The smallest single replacement that turns `before` into `after`, so the caret keeps its place. */
-function diff(before: string, after: string) {
-  const limit = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < limit && before[start] === after[start]) start++;
-  let tail = 0;
-  while (tail < limit - start && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
-  return { from: start, to: before.length - tail, insert: after.slice(start, after.length - tail) };
+function checkboxAt(view: EditorView, pos: number): Element | null {
+  const { node } = view.domAtPos(view.state.doc.lineAt(pos).from);
+  const element = node instanceof Element ? node : node.parentElement;
+  return element?.closest('.cm-line')?.querySelector('.fl-check') ?? null;
+}
+
+function placeSlashMenu(caret: { top: number; bottom: number; left: number }, box: DOMRect): SlashMenuPlacement {
+  const left = Math.max(12, Math.min(box.width - SLASH_MENU_WIDTH - 12, caret.left - box.left));
+  const below = caret.bottom - box.top + 6;
+  const roomBelow = box.height - below - SLASH_MENU_CHROME;
+  const roomAbove = caret.top - box.top - 6 - SLASH_MENU_CHROME;
+  if (roomBelow >= SLASH_LIST_HEIGHT || roomBelow >= roomAbove) {
+    return { left, top: below, maxHeight: Math.max(96, Math.min(SLASH_LIST_HEIGHT, roomBelow)) };
+  }
+  return {
+    left,
+    bottom: box.height - (caret.top - box.top) + 6,
+    maxHeight: Math.max(96, Math.min(SLASH_LIST_HEIGHT, roomAbove)),
+  };
 }
 
 export const NoteEditor: React.FC<NoteEditorProps> = ({
@@ -123,17 +142,26 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onChange,
   onTaskCheckBurst,
   textSize = DEFAULT_TEXT_SIZE,
+  embedded = false,
 }) => {
   const frameRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const shownNoteId = useRef(noteId);
-  const carets = useRef(new Map<string, { anchor: number; head: number; scrollTop: number }>());
+  // The editor holds `\n` only. Edits go back out with the line ending the note's file has.
+  const lineBreak = useRef(lineBreakOf(content) ?? '\n');
+  // Each note keeps its whole editor state while another is shown, so its undo history survives.
+  const parked = useRef(new Map<string, { state: EditorState; scrollTop: number }>());
   const callbacks = useRef({ onChange, onTaskCheckBurst });
   callbacks.current = { onChange, onTaskCheckBurst };
 
-  const [slash, setSlash] = useState<{ pos: number; top: number; left: number } | null>(null);
-  const [slashQuery, setSlashQuery] = useState('');
+  // The editor's handlers run between renders, so they read the menu from the ref.
+  const slashRef = useRef<SlashMenu | null>(null);
+  const [slash, showSlash] = useState<SlashMenu | null>(null);
+  const setSlash = useCallback((next: SlashMenu | null) => {
+    slashRef.current = next;
+    showSlash(next);
+  }, []);
   const [bubble, setBubble] = useState<{ x: number; y: number } | null>(null);
 
   const placeBubble = useCallback(() => {
@@ -155,46 +183,97 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     });
   }, []);
 
-  const openSlash = useCallback((view: EditorView, pos: number) => {
-    const frame = frameRef.current;
-    const at = view.coordsAtPos(pos);
-    if (!frame || !at) return;
-    const box = frame.getBoundingClientRect();
-    const below = at.bottom - box.top + 6;
-    setSlashQuery('');
-    setSlash({
-      pos,
-      top: below + SLASH_MENU_HEIGHT < box.height ? below : Math.max(8, at.top - box.top - SLASH_MENU_HEIGHT - 6),
-      left: Math.max(12, Math.min(box.width - SLASH_MENU_WIDTH - 12, at.left - box.left)),
-    });
+  const openSlash = useCallback(
+    (view: EditorView, pos: number) => {
+      const frame = frameRef.current;
+      const at = view.coordsAtPos(pos);
+      if (!frame || !at) return;
+      setSlash({ pos, query: '', index: 0, byKeys: false, placement: placeSlashMenu(at, frame.getBoundingClientRect()) });
+    },
+    [setSlash]
+  );
+
+  const runSlashCommand = useCallback(
+    (command: SlashCommand) => {
+      const view = viewRef.current;
+      const menu = slashRef.current;
+      if (!view || !menu) return;
+      applySlashCommand(view, menu, command);
+      setSlash(null);
+      view.focus();
+    },
+    [setSlash]
+  );
+
+  // The caret stays in the note while the menu is open, so these keys are taken from the editor.
+  const slashKey = useCallback(
+    (event: KeyboardEvent): boolean => {
+      const menu = slashRef.current;
+      if (!menu || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return false;
+      const commands = rankSlashCommands(menu.query);
+      const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+      if (step) {
+        setSlash({ ...menu, index: (menu.index + step + commands.length) % commands.length, byKeys: true });
+      } else if (event.key === 'Enter' || event.key === 'Tab') {
+        runSlashCommand(commands[menu.index]);
+      } else if (event.key === 'Escape') {
+        // The app closes the window on Escape; this one only closes the menu.
+        event.stopPropagation();
+        setSlash(null);
+      } else {
+        return false;
+      }
+      event.preventDefault();
+      return true;
+    },
+    [runSlashCommand, setSlash]
+  );
+
+  const flipTask = useCallback((view: EditorView, pos: number, box: Element | null): boolean => {
+    const rect = box?.getBoundingClientRect();
+    const outcome = toggleTask(view, pos);
+    if (outcome === 'done') {
+      haptics.playCheck();
+      if (rect) callbacks.current.onTaskCheckBurst?.(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    } else if (outcome === 'open') {
+      haptics.playUncheck();
+    }
+    return outcome !== null;
   }, []);
 
   const createState = useCallback(
-    (doc: string, selection?: { anchor: number; head: number }) =>
-      EditorState.create({
+    (text: string, caretAtEnd = false) => {
+      // The length of `text` is not the caret's limit: a CRLF pair becomes one character here.
+      const doc = Text.of(text.split(/\r\n?|\n/));
+      return EditorState.create({
         doc,
-        selection: selection && {
-          anchor: Math.min(selection.anchor, doc.length),
-          head: Math.min(selection.head, doc.length),
-        },
+        selection: { anchor: caretAtEnd ? doc.length : 0 },
         extensions: [
-          history(),
+          Prec.highest(EditorView.domEventHandlers({ keydown: slashKey })),
+          undoHistory,
           drawSelection({ cursorBlinkRate: 1100 }),
           EditorView.lineWrapping,
-          EditorView.contentAttributes.of({ spellcheck: 'true', autocapitalize: 'sentences' }),
+          EditorView.contentAttributes.of({ spellcheck: 'true', autocapitalize: 'sentences', 'aria-label': 'Note' }),
           EditorView.scrollMargins.of(() => ({ top: 36, bottom: 64 })),
           placeholder("Start typing, or press '/' for commands"),
           Prec.high(
             keymap.of([
               { key: 'Tab', run: indentLine, shift: outdentLine },
               { key: 'Mod-Enter', run: leaveCodeBlock },
+              {
+                key: 'Mod-Enter',
+                run: view => flipTask(view, view.state.selection.main.head, checkboxAt(view, view.state.selection.main.head)),
+              },
               { key: 'Mod-b', run: view => wrapSelection(view, FORMAT_MARKERS.bold) },
               { key: 'Mod-i', run: view => wrapSelection(view, FORMAT_MARKERS.italic) },
             ])
           ),
           livePreview,
-          markdown({ base: markdownLanguage }),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
+          // Not markdown(): that also bundles the HTML, CSS and JavaScript grammars, which nothing here uses.
+          markdownLanguage,
+          Prec.high(keymap.of(markdownKeymap)),
+          pasteURLAsLink,
+          keymap.of(editorKeymap),
           theme,
           EditorView.inputHandler.of((view, from, to, text) => {
             if (from !== to) return false;
@@ -212,7 +291,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               haptics.playSuccess();
               return true;
             }
-            if (text === '/' && (from <= start || /\s/.test(view.state.sliceDoc(from - 1, from)))) {
+            const opensMenu = () => from <= start || /\s/.test(view.state.sliceDoc(from - 1, from));
+            if (text === '/' && opensMenu() && !insideCode(view.state, from)) {
               view.dispatch({
                 changes: { from, insert: '/' },
                 selection: EditorSelection.cursor(from + 1),
@@ -239,18 +319,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               const box = target.closest('.fl-check');
               if (box) {
                 event.preventDefault();
-                const line = view.state.doc.lineAt(view.posAtDOM(box));
-                const marker = TASK_MARKER.exec(line.text);
-                if (!marker) return true;
-                const checking = marker[2] === ' ';
-                const at = line.from + marker[1].length;
-                view.dispatch({ changes: { from: at, to: at + 1, insert: checking ? 'x' : ' ' }, userEvent: 'input' });
-                if (checking) {
-                  haptics.playCheck();
-                  callbacks.current.onTaskCheckBurst?.(event.clientX, event.clientY);
-                } else {
-                  haptics.playUncheck();
-                }
+                flipTask(view, view.posAtDOM(box), box);
                 return true;
               }
               const copy = target.closest('.fl-copy');
@@ -268,14 +337,26 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           }),
           EditorView.updateListener.of(update => {
             if (update.docChanged && !update.transactions.some(tr => tr.annotation(fromDisk))) {
-              callbacks.current.onChange(update.state.doc.toString());
+              callbacks.current.onChange(diskText(update.state, lineBreak.current));
             }
             if (update.selectionSet && update.state.selection.main.empty) setBubble(null);
             if (update.focusChanged && !update.view.hasFocus) setBubble(null);
+
+            const menu = slashRef.current;
+            if (!menu) return;
+            if (update.focusChanged && !update.view.hasFocus) {
+              setSlash(null);
+            } else if (update.docChanged || update.selectionSet) {
+              const pos = update.changes.mapPos(menu.pos, 1);
+              const query = slashQueryAt(update.state, pos);
+              if (query === null) setSlash(null);
+              else if (query !== menu.query || pos !== menu.pos) setSlash({ ...menu, pos, query, index: 0, byKeys: false });
+            }
           }),
         ],
-      }),
-    [openSlash]
+      });
+    },
+    [openSlash, slashKey, flipTask, setSlash]
   );
 
   useEffect(() => {
@@ -295,30 +376,38 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     const view = viewRef.current;
     if (!view) return;
     if (shownNoteId.current !== noteId) {
-      const { anchor, head } = view.state.selection.main;
-      carets.current.set(shownNoteId.current, { anchor, head, scrollTop: view.scrollDOM.scrollTop });
+      const notes = parked.current;
+      notes.delete(shownNoteId.current);
+      notes.set(shownNoteId.current, { state: view.state, scrollTop: view.scrollDOM.scrollTop });
+      if (notes.size > PARKED_NOTES) notes.delete(notes.keys().next().value!);
       shownNoteId.current = noteId;
-      const saved = carets.current.get(noteId);
+      lineBreak.current = lineBreakOf(content) ?? '\n';
+      const saved = notes.get(noteId);
       const hadFocus = view.hasFocus;
-      view.setState(createState(content, saved ?? { anchor: content.length, head: content.length }));
+      view.setState(saved?.state ?? createState(content, true));
+      // The note may have changed on disk while it was parked.
+      applyDiskText(view, content);
       view.scrollDOM.scrollTop = saved?.scrollTop ?? 0;
       if (hadFocus) view.focus();
+      // setState does not tell the new state that the view still has focus.
+      view.dispatch({ effects: previewFocus.of(view.hasFocus) });
       setSlash(null);
       setBubble(null);
       return;
     }
-    const current = view.state.doc.toString();
-    if (content === current) return;
-    view.dispatch({ changes: diff(current, content), annotations: [fromDisk.of(true)] });
-  }, [content, noteId, createState]);
+    // A note cut down to one line keeps the ending it had.
+    lineBreak.current = lineBreakOf(content) ?? lineBreak.current;
+    applyDiskText(view, content);
+  }, [content, noteId, createState, setSlash]);
 
   useEffect(() => {
     viewRef.current?.requestMeasure();
   }, [textSize]);
 
   // With nothing focused (the window was just summoned, or Escape was pressed), typing and ⌘A
-  // should still reach the note.
+  // should still reach the note. Not in the embedded demo, where the page around it owns both.
   useEffect(() => {
+    if (embedded) return;
     const unfocused = () => !document.activeElement || document.activeElement === document.body;
     const restoreCaret = () => {
       if (unfocused()) viewRef.current?.focus();
@@ -336,65 +425,17 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       window.removeEventListener('focus', restoreCaret);
       window.removeEventListener('keydown', selectAll);
     };
-  }, []);
+  }, [embedded]);
 
+  const slashOpen = slash !== null;
   useEffect(() => {
-    if (!slash) return;
+    if (!slashOpen) return;
     const closeOnOutsidePress = (e: MouseEvent) => {
       if (!(e.target as HTMLElement).closest('.slash-popover')) setSlash(null);
     };
     window.addEventListener('mousedown', closeOnOutsidePress);
     return () => window.removeEventListener('mousedown', closeOnOutsidePress);
-  }, [slash]);
-
-  const closeSlash = () => {
-    setSlash(null);
-    viewRef.current?.focus();
-  };
-
-  const applySlashCommand = (command: SlashCommand) => {
-    const view = viewRef.current;
-    if (!view || !slash) return;
-    const line = view.state.doc.lineAt(slash.pos);
-    const column = slash.pos - line.from;
-    const before = line.text.slice(0, column);
-    const rest = before + line.text.slice(column + 1);
-    const ownLine = `${rest}${rest ? '\n' : ''}`;
-    const replaceLine = (text: string, caret = text.length) =>
-      view.dispatch({
-        changes: { from: line.from, to: line.to, insert: text },
-        selection: EditorSelection.cursor(line.from + caret),
-        scrollIntoView: true,
-        userEvent: 'input',
-      });
-
-    switch (command.id) {
-      case 'todo':
-      case 'h1':
-      case 'h2':
-      case 'h3':
-      case 'bullet':
-      case 'callout':
-      case 'quote':
-        replaceLine(`${command.insertText}${rest.replace(BLOCK_PREFIX, '')}`);
-        break;
-      case 'code':
-        replaceLine(`${ownLine}\`\`\`\n\n\`\`\``, ownLine.length + 4);
-        break;
-      case 'divider':
-        replaceLine(`${ownLine}---\n`);
-        break;
-      case 'timestamp': {
-        const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        replaceLine(`${before}${now} ${line.text.slice(column + 1)}`, before.length + now.length + 1);
-        break;
-      }
-      default:
-        replaceLine(`${ownLine}${command.insertText}`);
-    }
-    setSlash(null);
-    view.focus();
-  };
+  }, [slashOpen, setSlash]);
 
   const formatButtons: Array<{ format: InlineFormat; title: string; Icon: typeof Bold }> = [
     { format: 'bold', title: 'Bold (⌘B)', Icon: Bold },
@@ -424,7 +465,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               key={format}
               title={title}
               onClick={() => {
-                if (viewRef.current) wrapSelection(viewRef.current, FORMAT_MARKERS[format]);
+                const view = viewRef.current;
+                if (view) {
+                  wrapSelection(view, FORMAT_MARKERS[format]);
+                  view.focus();
+                }
                 setBubble(null);
               }}
               className="p-1.5 rounded-lg hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] btn-press cursor-pointer"
@@ -435,14 +480,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         </div>
       )}
 
-      <SlashCommandMenu
-        isOpen={slash !== null}
-        onClose={closeSlash}
-        onSelectCommand={applySlashCommand}
-        searchQuery={slashQuery}
-        onSearchChange={setSlashQuery}
-        position={slash ?? undefined}
-      />
+      {slash && (
+        <SlashCommandMenu
+          commands={rankSlashCommands(slash.query)}
+          selectedIndex={slash.index}
+          followSelection={slash.byKeys}
+          onHover={index => {
+            const menu = slashRef.current;
+            if (menu && menu.index !== index) setSlash({ ...menu, index, byKeys: false });
+          }}
+          onSelectCommand={runSlashCommand}
+          placement={slash.placement}
+        />
+      )}
     </div>
   );
 };

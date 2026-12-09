@@ -1,23 +1,23 @@
-# FloatNotes Design System & Architectural Blueprint
+# Float Design System
 
 <!-- impeccably designed with emilkowalski/skills & impeccable -->
 
 ## 1. Executive Summary & Vision
 
-FloatNotes is an ultra-fast, cross-platform floating desktop notes app inspired by **Raycast Floating Notes**. It delivers frictionless, muscle-memory capture directly on top of whatever workspace you are in—without context switching to heavyweight tools like Notion or Obsidian.
+Float is an ultra-fast floating desktop notes app for macOS inspired by **Raycast Floating Notes**. It delivers frictionless, muscle-memory capture directly on top of whatever workspace you are in—without context switching to heavyweight tools like Notion or Obsidian.
 
 ---
 
 ## 2. The Multi-Theme Catalog (Including Full Light & Dark Modes)
 
-FloatNotes ships with a curated built-in theme engine supporting dark themes, frosted glass, and **first-class light mode support** (such as Catppuccin Latte and Raycast Paper).
+Float ships six built-in themes (`src/types/theme.ts`), including dark, frosted glass, and **first-class light mode** themes (Catppuccin Latte and Editorial Paper).
 
 | Theme Name | Mode | Base Background | Surface / Card | Accent | Personality |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Raycast Obsidian** | Dark | `#0D0F12` (88% glass) | `#161A20` | `#FF6363` (Coral Red) | Pitch-black HUD, sub-pixel borders, iconic Raycast aesthetic |
+| **Obsidian HUD** | Dark | `#0D0F12` (88% glass) | `#161A20` | `#FF6363` (Coral Red) | Pitch-black HUD, sub-pixel borders, iconic Raycast aesthetic |
 | **Catppuccin Mocha** | Dark | `#1E1E2E` (90% glass) | `#313244` | `#CBA6F7` (Mauve) | Developer community darling, soothing pastel tones |
 | **Catppuccin Latte** | **Light ☀️** | `#EFF1F5` (92% glass) | `#E6E9EF` | `#8839EF` (Latte Mauve) | Warm off-white paper canvas, deep slate ink, zero eye-strain |
-| **Raycast Paper** | **Light ☀️** | `#FFFFFF` (94% glass) | `#F8FAFC` | `#E11D48` (Crimson) | Crisp architectural office paper, high typographic contrast |
+| **Editorial Paper** | **Light ☀️** | `#FFFFFF` (94% glass) | `#F8FAFC` | `#E11D48` (Crimson) | Crisp architectural office paper, high typographic contrast |
 | **Spatial Sonoma** | Dark Glass | `#1C1E24` (75% acrylic) | `#2D313A` | `#38BDF8` (macOS Cyan) | Heavy frosted glass, multi-layer specular rims |
 | **Linear Monastic** | Dark Slate | `#121316` (96% solid) | `#1B1D22` | `#10B981` (Emerald) | Ultra-minimal, distraction-free markdown retreat |
 
@@ -28,7 +28,7 @@ FloatNotes ships with a curated built-in theme engine supporting dark themes, fr
 Following `impeccable` and `emil-design-eng` principles:
 
 1. **Ink Contrast Floor:**
-   - In light mode, text must never wash out against warm or white backgrounds. Primary body text uses deep high-contrast slate (`#0F172A` in Paper, `#4C4F69` in Latte), with secondary text at minimum 4.5:1 WCAG AA contrast (`#475569` / `#6C6F85`).
+   - In light mode, text must never wash out against warm or white backgrounds. Primary body text uses deep high-contrast slate (`#0F172A` in Editorial Paper, `#4C4F69` in Latte), with secondary text at minimum 4.5:1 WCAG AA contrast (`#475569` / `#6C6F85`).
 2. **Sub-Pixel Borders for Light Glass:**
    - Dark mode uses `rgba(255, 255, 255, 0.1)`.
    - Light mode uses crisp tinted borders `rgba(140, 143, 161, 0.25)` or `rgba(226, 232, 240, 0.9)` paired with an inner specular highlight `inset 0 1px 0 rgba(255, 255, 255, 0.8)`.
@@ -44,7 +44,7 @@ Following `impeccable` and `emil-design-eng` principles:
 
 ### 4.1. Floating & Desktop Pinning
 - **"Always on Top" Pin**: Toggleable pin button in titlebar and shortcut `⌥P`. When pinned, the window floats above all applications (including full-screen apps on macOS via `NSStatusWindowLevel`).
-- **Workspace Ubiquity**: Configured with `set_visible_on_all_workspaces(true)` to follow monitor/space changes seamlessly.
+- **Workspace Ubiquity**: The window joins every Space and can sit over full-screen apps (`NSWindowCollectionBehavior` in `src-tauri/src/lib.rs`).
 - **Direct Manipulation Drag**: Smooth `data-tauri-drag-region` on the top bar with pointer capture.
 
 ### 4.2. Raycast-Style Slash Command Menu (`/`)
@@ -60,16 +60,13 @@ Following `impeccable` and `emil-design-eng` principles:
   - `/quote` &bull; Markdown blockquote
   - `/divider` &bull; Horizontal hairline rule
   - `/timestamp` &bull; Insert formatted current date/time
+  - `/calc` &bull; Inline maths result
+  - `/table` &bull; Markdown table
 
-### 4.3. Raycast Bottom Action Bar & Command Palette (`⌘K`)
-- **Status Metadata**: Left-aligned word count, character count, and discrete sync indicator ("Synced to disk").
-- **`⌘K Actions` Button**: Pops up the action palette:
-  - Copy Markdown to Clipboard (`⌘C`)
-  - Pin / Unpin Float (`⌥P`)
-  - Change Theme (`⌥T`) &bull; Instantly switch between Obsidian, Mocha, Latte, Paper, Sonoma, Monastic
-  - New Note (`⌘N`)
-  - Clear Note (`⌘⌫`)
-  - Export to File (`⌘E`)
+### 4.3. Header & Command Palette (`⌘K`)
+- There is no bottom bar. The header holds the note tabs, the pin button, and the `⌘K` button.
+- The palette runs actions (copy as Markdown, pin, theme, new note, export, settings) and searches every note in the folder.
+- It shows a shortcut only when the app binds one.
 
 ### 4.4. Multi-Note Quick Switcher
 - Fast note tabs in the top bar with `⌘1` .. `⌘9` hotkeys.
@@ -97,33 +94,9 @@ Applied strictly from `emilkowalski/skills`:
 
 ---
 
-## 6. Technical Stack for Cross-Platform Desktop (Tauri v2)
+## 6. Technical Stack
 
-```mermaid
-flowchart TD
-    subgraph RustBackend["Tauri v2 Rust Core (Cross-Platform)"]
-        GlobalHotkey["tauri-plugin-global-shortcut (⌥Space)"]
-        Tray["System Tray Icon & Menu"]
-        WindowManager["Window Level & Always-On-Top Manager"]
-        Storage["Local JSON / SQLite Persistence"]
-    end
-
-    subgraph Frontend["React 19 + TypeScript + Tailwind"]
-        NoteCanvas["TipTap / ProseMirror Rich Markdown Canvas"]
-        SlashMenu["Raycast Slash Command Palette (/)"]
-        CommandPalette["Command Palette (⌘K Actions)"]
-        ThemeEngine["Dynamic CSS Custom Properties (Latte, Mocha, Obsidian, Paper)"]
-    end
-
-    GlobalHotkey --> WindowManager
-    WindowManager --> Frontend
-    Frontend <--> Storage
-    Frontend --> CommandPalette
-    Frontend --> SlashMenu
-```
-
-- **Backend**: Rust + Tauri v2 (`@tauri-apps/api`, `tauri-plugin-global-shortcut`, `tauri-plugin-clipboard-manager`, `tauri-plugin-fs`).
-- **Frontend**: React 19 + TypeScript + Tailwind CSS + TipTap / ProseMirror + Lucide icons.
-- **macOS specifics**: Native vibrancy (`NSVisualEffectView`, `NSStatusWindowLevel`).
-- **Windows specifics**: Mica / Acrylic background via Tauri window attributes.
-- **Linux specifics**: Transparent composite window support.
+- **Backend**: Rust + Tauri v2 (`tauri-plugin-global-shortcut`, `tauri-plugin-updater`, `tauri-plugin-process`, `tauri-plugin-log`).
+- **Storage**: Each note is a plain `.md` file in the notes folder, read and written by `src-tauri/src/notes.rs`.
+- **Frontend**: React 18 + TypeScript + Tailwind CSS + CodeMirror 6 + Lucide icons.
+- **macOS specifics**: `NSStatusWindowLevel` and the Accessory activation policy keep the window over full-screen apps.

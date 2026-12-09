@@ -1,18 +1,18 @@
-# Contributing to FloatNotes
+# Contributing to Float
 
-First off, thank you for considering contributing to FloatNotes! It's people like you that make FloatNotes an extraordinary desktop experience.
+Thank you for considering a contribution to Float.
 
 ## Development Setup
 
-1. **Prerequisites**:
-   - [Node.js](https://nodejs.org) (v18+)
-   - [Rust](https://rustup.rs) (v1.80+)
-   - macOS, Windows, or Linux development environment
+1. **Prerequisites** (development is macOS only):
+   - macOS with the Xcode Command Line Tools
+   - [Node.js](https://nodejs.org) 20+
+   - [Rust](https://rustup.rs) 1.92+ (the `rust-version` in `src-tauri/Cargo.toml`)
 
-2. **Clone & Install**:
+2. **Clone & Install** your fork:
    ```bash
-   git clone https://github.com/your-username/float-notes.git
-   cd float-notes
+   git clone https://github.com/<you>/float.git
+   cd float
    npm install
    ```
 
@@ -21,19 +21,19 @@ First off, thank you for considering contributing to FloatNotes! It's people lik
    npm run tauri dev
    ```
 
-4. **Verify TypeScript & Rust Compilation**:
+4. **Run the Checks CI Runs**:
    ```bash
-   npm run build
-   cd src-tauri && cargo check
+   npm test && npm run build
+   cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test
    ```
 
 ## Code Guidelines & Craft Standards
 
-FloatNotes is built using the **Emil Kowalski Design Engineering philosophy** and **Impeccable** craft principles:
+Float follows the **Emil Kowalski Design Engineering philosophy** and **Impeccable** craft principles:
 - **Zero-Latency Interactions:** Do not add artificial animation delays to keyboard-initiated actions (`⌥Space`, `⌘K`, typing).
 - **Physical Springs:** Prefer critically damped springs (`cubic-bezier(0.16, 1, 0.3, 1)`) over generic linear easings.
 - **Audio Haptics:** Any new sensory audio feedback must be synthesized via the Web Audio API without external file dependencies.
-- **High-Contrast Theming:** All UI components must support the 6 built-in themes (including Light Mode like Catppuccin Latte and Raycast Paper).
+- **High-Contrast Theming:** All UI components must support the 6 built-in themes, including the light themes Catppuccin Latte and Editorial Paper.
 
 ## Pull Request Process
 
@@ -42,5 +42,5 @@ FloatNotes is built using the **Emil Kowalski Design Engineering philosophy** an
    git checkout -b feat/your-feature-name
    ```
 2. Commit your changes with meaningful commit messages.
-3. Ensure both `npm run build` and `cd src-tauri && cargo check` pass without errors or warnings.
+3. Make sure the checks in step 4 pass without errors or warnings.
 4. Open a Pull Request on GitHub describing your motivation and changes.

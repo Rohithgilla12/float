@@ -1,7 +1,7 @@
 import { decide } from './decide';
 import { LegacyData } from './legacy';
-import { conflictStem, numbered, sanitise, stemOf, titleOf } from './names';
-import { Disk, DiskText, FileStamp, NoteDoc, NoteName, Session, Tab } from './types';
+import { conflictStem, freeName, normaliseDir, numbered, sanitise, stemOf, titleOf } from './names';
+import { Disk, DiskEntry, DiskText, FileStamp, KnownFiles, NoteDoc, NoteName, RecoveredNote, Session, Tab } from './types';
 
 export const SESSION_KEY = 'float_session_v1';
 export const MIGRATED_KEY = 'float_library_migrated_v1';
@@ -17,6 +17,8 @@ const MAX_RECONCILE_DEPTH = 2;
 export type LibraryEvent =
   | { type: 'conflict'; title: string }
   | { type: 'removed'; title: string }
+  /** The note's file can no longer be read as text. The note stays open, showing what Float last read. */
+  | { type: 'unreadable'; title: string }
   | { type: 'unavailable' };
 
 export interface OpenNote {
@@ -40,6 +42,10 @@ export interface LibrarySnapshot {
   tabs: OpenNote[];
   activeId: string;
   all: LibraryNote[];
+  /** True while a note holds text that the folder refused to take. The text is only in memory until a later save succeeds. */
+  unsaved: boolean;
+  /** The folder and the reason it could not be read, until the first load succeeds. */
+  loadError: string | null;
 }
 
 export interface LibraryDeps {
@@ -57,6 +63,24 @@ interface LoadedFolder {
   docs: Docs;
   session: Session;
   migrated: boolean;
+  taken: Set<string>;
+}
+
+interface StoredSession {
+  dir?: unknown;
+  tabs?: unknown;
+  activeId?: unknown;
+  floatNamed?: unknown;
+}
+
+/** Where a folder's tabs are kept while another folder is in use. */
+function folderSessionKey(dir: string): string {
+  return `${SESSION_KEY}:${dir}`;
+}
+
+/** Lower-cased names held by files that are not notes. A new or renamed note must not take one. */
+function takenNames(entries: DiskEntry[]): Set<string> {
+  return new Set(entries.filter(entry => entry.skipped).map(entry => entry.name.toLowerCase()));
 }
 
 function emptySession(): Session {
@@ -86,14 +110,28 @@ function addDoc(docs: Docs, name: NoteName, content: string, stamp: FileStamp): 
   return doc;
 }
 
-async function createDoc(disk: Disk, docs: Docs, stem: string, content: string): Promise<NoteDoc> {
+/**
+ * Puts the text in the first of "stem.md", "stem 2.md", ... that is free. Given `claimed`, a file
+ * that already holds exactly this text counts as free unless an earlier call claimed it, so a step
+ * that is run again after failing part-way creates nothing new.
+ */
+async function createDoc(disk: Disk, docs: Docs, stem: string, content: string, claimed?: Set<NoteDoc>): Promise<NoteDoc> {
+  const claim = (doc: NoteDoc) => {
+    claimed?.add(doc);
+    return doc;
+  };
   // A name can be free in memory and taken on disk by a file the last scan has not seen yet.
   const attempts = docs.size + 50;
   for (let n = 1; n <= attempts; n++) {
     const name = numbered(stem, n);
-    if (findDoc(docs, name)) continue;
+    const existing = findDoc(docs, name);
+    if (existing) {
+      if (claimed && !claimed.has(existing) && existing.content === content) return claim(existing);
+      continue;
+    }
     const result = await disk.write(name, content, null);
-    if (result.ok) return addDoc(docs, name, content, result.stamp);
+    if (result.ok) return claim(addDoc(docs, name, content, result.stamp));
+    if (claimed && result.disk?.content === content) return claim(addDoc(docs, name, content, result.disk.stamp));
   }
   throw new Error(`No free file name for "${stem}"`);
 }
@@ -105,6 +143,14 @@ export class Library {
   private session: Session = emptySession();
   private loaded = false;
   private reportedUnavailable = false;
+  /** Notes whose last save failed. One stays here until a save of it succeeds. */
+  private failed = new Set<NoteDoc>();
+  /** Saved notes whose file has turned into something Float cannot read. Each still shows the text last read. */
+  private unreadable = new Set<NoteDoc>();
+  private taken = new Set<string>();
+  private loadError: string | null = null;
+  /** Set when a title rename was refused. The next pass reads the file again and then retries. */
+  private renameRefused = false;
 
   private queue: Promise<unknown> = Promise.resolve();
   private syncing: Promise<void> | null = null;
@@ -137,8 +183,8 @@ export class Library {
   /** Points the library at its folder and loads it. Later calls are ignored: use switchFolder to move. */
   start(dir: string): Promise<void> {
     if (this.disk === null) {
-      this.dir = dir;
-      this.disk = this.deps.openDisk(dir);
+      this.dir = normaliseDir(dir);
+      this.disk = this.deps.openDisk(this.dir);
     }
     return this.sync();
   }
@@ -234,8 +280,10 @@ export class Library {
   remove(tabId: string): Promise<boolean> {
     return this.enqueue(async () => {
       const tab = this.session.tabs.find(candidate => candidate.id === tabId);
-      if (!tab || !this.disk) return false;
-      await this.disk.trash(tab.name);
+      const doc = tab && this.docs.get(tab.name);
+      // The file under an unreadable note's name is one Float never read, so it is not Float's to throw away.
+      if (!tab || !doc || !this.disk || this.unreadable.has(doc)) return false;
+      await this.disk.trash(tab.name, doc.stamp);
       this.forget(tab.name);
       this.removeTab(tab.id);
       await this.ensureTab();
@@ -244,21 +292,80 @@ export class Library {
     }).then(removed => removed === true);
   }
 
-  /** Moves to another folder. Notes are never copied across. Resolves false, staying put, if anything is unsaved or the folder cannot be read. */
-  switchFolder(dir: string): Promise<boolean> {
+  /**
+   * Moves to another folder. Saved notes are never copied across. Text the old folder will not take
+   * is: it goes into the new folder as files of its own, so a switch cannot drop it. Resolves false,
+   * staying put, if the new folder cannot be read or written.
+   */
+  switchFolder(path: string): Promise<boolean> {
+    const dir = normaliseDir(path);
     return this.enqueue(async () => {
       if (dir === this.dir) return true;
-      clearTimeout(this.writeTimer);
-      await this.writeDirty();
-      if ([...this.docs.values()].some(isDirty)) return false;
       const disk = this.deps.openDisk(dir);
       const folder = await this.loadFolder(disk, dir, !this.loaded);
+      // Written after the read, so text typed while the new folder was loading is saved too.
+      clearTimeout(this.writeTimer);
+      await this.writeDirty();
+      await this.carryUnsaved(disk, folder);
       clearTimeout(this.renameTimer);
+      if (this.loaded && this.dir !== null) {
+        try {
+          this.deps.storage.setItem(folderSessionKey(this.dir), JSON.stringify({ dir: this.dir, ...this.session }));
+        } catch (err) {
+          console.error('Could not save the open tabs:', err);
+        }
+      }
       this.disk = disk;
       this.dir = dir;
       this.commit(folder);
       return true;
     }).then(switched => switched === true);
+  }
+
+  /** Text typed since the last successful save, with the file each piece belongs to. */
+  unsavedNotes(): RecoveredNote[] {
+    return [...this.docs.values()].filter(isDirty).map(doc => ({ name: doc.name, content: doc.content }));
+  }
+
+  /**
+   * Puts text kept from an earlier run back into the folder, each piece as a "Recovered ..." note
+   * of its own, so nothing it sits next to is overwritten. Text the folder already holds under its
+   * own name is left out. Resolves false if the folder is not loaded or refused.
+   */
+  restore(notes: RecoveredNote[]): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (!this.disk || !this.loaded) return false;
+      const claimed = new Set<NoteDoc>();
+      for (const note of notes) {
+        if (findDoc(this.docs, note.name)?.content === note.content) continue;
+        const doc = await createDoc(this.disk, this.docs, `Recovered ${stemOf(note.name)}`, note.content, claimed);
+        this.open(doc.name);
+      }
+      return true;
+    }).then(restored => restored === true);
+  }
+
+  private async carryUnsaved(disk: Disk, folder: LoadedFolder): Promise<void> {
+    const carried = new Map<NoteDoc, NoteDoc>();
+    const claimed = new Set<NoteDoc>();
+    for (;;) {
+      const doc = [...this.docs.values()].find(candidate => isDirty(candidate) && !carried.has(candidate));
+      if (!doc) break;
+      carried.set(doc, await createDoc(disk, folder.docs, stemOf(doc.name), doc.content, claimed));
+    }
+    // Nothing awaits from here to the commit, so a keystroke that landed during the writes above is picked up.
+    const active = this.docOfTab(this.session.activeId);
+    const shown = active && carried.has(active) ? active : carried.keys().next().value;
+    for (const [old, copy] of carried) {
+      copy.content = old.content;
+      // A copy left by an earlier, failed switch may already have a tab.
+      let tab = folder.session.tabs.find(candidate => candidate.name === copy.name);
+      if (!tab) folder.session.tabs.push((tab = this.newTab(copy.name)));
+      if (old === shown) folder.session.activeId = tab.id;
+      if (this.session.floatNamed.includes(old.name) && !folder.session.floatNamed.includes(copy.name)) {
+        folder.session.floatNamed.push(copy.name);
+      }
+    }
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T | undefined> {
@@ -304,6 +411,8 @@ export class Library {
       tabs,
       activeId: this.session.activeId,
       all: byRecency(this.docs).map(doc => ({ ...view(doc), tabId: this.tabOf(doc.name)?.id ?? null })),
+      unsaved: [...this.failed].some(isDirty),
+      loadError: this.loadError,
     };
   }
 
@@ -336,6 +445,11 @@ export class Library {
   }
 
   private forget(name: NoteName): void {
+    const doc = this.docs.get(name);
+    if (doc) {
+      this.failed.delete(doc);
+      this.unreadable.delete(doc);
+    }
     this.docs.delete(name);
     this.session.floatNamed = this.session.floatNamed.filter(candidate => candidate !== name);
   }
@@ -356,32 +470,43 @@ export class Library {
     }
   }
 
-  private readSession(dir: string, docs: Docs): Session {
-    try {
-      const parsed = JSON.parse(this.deps.storage.getItem(SESSION_KEY) ?? 'null') as
-        | { dir?: unknown; tabs?: unknown; activeId?: unknown; floatNamed?: unknown }
-        | null;
-      if (!parsed || parsed.dir !== dir || !Array.isArray(parsed.tabs)) return emptySession();
-      const seen = new Set<string>();
-      const tabs = parsed.tabs.flatMap((tab: { id?: unknown; name?: unknown }): Tab[] => {
-        if (typeof tab?.id !== 'string' || typeof tab.name !== 'string') return [];
-        if (seen.has(tab.id) || !docs.has(tab.name)) return [];
-        seen.add(tab.id);
-        return [{ id: tab.id, name: tab.name }];
-      });
-      const floatNamed = Array.isArray(parsed.floatNamed)
-        ? parsed.floatNamed.filter((name): name is NoteName => typeof name === 'string' && docs.has(name))
-        : [];
-      return { tabs, activeId: typeof parsed.activeId === 'string' ? parsed.activeId : '', floatNamed };
-    } catch {
-      return emptySession();
+  /** The tabs last open in this folder: the current session if it is for this folder, else the one put aside when the user switched away. */
+  private storedSession(dir: string): StoredSession | null {
+    for (const key of [SESSION_KEY, folderSessionKey(dir)]) {
+      try {
+        const parsed = JSON.parse(this.deps.storage.getItem(key) ?? 'null') as StoredSession | null;
+        if (parsed && typeof parsed.dir === 'string' && normaliseDir(parsed.dir) === dir && Array.isArray(parsed.tabs)) return parsed;
+      } catch {
+        continue;
+      }
     }
+    return null;
+  }
+
+  private restoreSession(stored: StoredSession | null, docs: Docs): Session {
+    if (!stored) return emptySession();
+    const seen = new Set<string>();
+    const tabs = (stored.tabs as { id?: unknown; name?: unknown }[]).flatMap((tab): Tab[] => {
+      if (typeof tab?.id !== 'string' || typeof tab.name !== 'string') return [];
+      if (seen.has(tab.id) || !docs.has(tab.name)) return [];
+      seen.add(tab.id);
+      return [{ id: tab.id, name: tab.name }];
+    });
+    const floatNamed = Array.isArray(stored.floatNamed)
+      ? stored.floatNamed.filter((name): name is NoteName => typeof name === 'string' && docs.has(name))
+      : [];
+    return { tabs, activeId: typeof stored.activeId === 'string' ? stored.activeId : '', floatNamed };
   }
 
   private async firstLoad(): Promise<void> {
     try {
       this.commit(await this.loadFolder(this.disk!, this.dir!, true));
     } catch (err) {
+      const loadError = `${this.dir}: ${err instanceof Error ? err.message : String(err)}`;
+      if (loadError !== this.loadError) {
+        this.loadError = loadError;
+        this.changed();
+      }
       if (!this.reportedUnavailable) {
         this.reportedUnavailable = true;
         this.emit({ type: 'unavailable' });
@@ -392,12 +517,19 @@ export class Library {
 
   /** Reads a folder into a fresh library without touching the current one, so a failure part-way changes nothing. */
   private async loadFolder(disk: Disk, dir: string, initial: boolean): Promise<LoadedFolder> {
+    const stored = this.storedSession(dir);
+    // Naming the open tabs keeps a note over the size limit readable for as long as it stays open.
+    const known: KnownFiles = {};
+    for (const tab of (stored?.tabs ?? []) as { name?: unknown }[]) {
+      if (typeof tab?.name === 'string') known[tab.name] = null;
+    }
+    const entries = await disk.scan(known);
     const docs: Docs = new Map();
-    for (const entry of await disk.scan({})) {
+    for (const entry of entries) {
       if (entry.content !== null) addDoc(docs, entry.name, entry.content, entry.stamp);
     }
 
-    let session = initial ? this.readSession(dir, docs) : emptySession();
+    let session = this.restoreSession(stored, docs);
     const migrate = initial && !this.deps.storage.getItem(MIGRATED_KEY);
     if (migrate) session = (await this.migrate(disk, docs)) ?? session;
 
@@ -419,12 +551,16 @@ export class Library {
       session.floatNamed.push(doc.name);
     }
     if (!session.tabs.some(tab => tab.id === session.activeId)) session.activeId = session.tabs[0].id;
-    return { docs, session, migrated: migrate };
+    return { docs, session, migrated: migrate, taken: takenNames(entries) };
   }
 
   private commit(folder: LoadedFolder): void {
     this.docs = folder.docs;
     this.session = folder.session;
+    this.taken = folder.taken;
+    this.failed.clear();
+    this.unreadable.clear();
+    this.loadError = null;
     this.loaded = true;
     if (folder.migrated) this.deps.storage.setItem(MIGRATED_KEY, '1');
     this.changed();
@@ -440,23 +576,9 @@ export class Library {
     if (!legacy) return null;
 
     const session = emptySession();
-    const claimed = new Set<string>();
+    const claimed = new Set<NoteDoc>();
     for (const note of legacy.notes) {
-      const stem = sanitise(note.title);
-      let chosen: NoteDoc | null = null;
-      for (let n = 1; !chosen; n++) {
-        const name = numbered(stem, n);
-        if (claimed.has(name.toLowerCase())) continue;
-        const existing = findDoc(docs, name);
-        if (existing) {
-          if (existing.content === note.content) chosen = existing;
-          continue;
-        }
-        const result = await disk.write(name, note.content, null);
-        if (result.ok) chosen = addDoc(docs, name, note.content, result.stamp);
-        else if (result.disk?.content === note.content) chosen = addDoc(docs, name, note.content, result.disk.stamp);
-      }
-      claimed.add(chosen.name.toLowerCase());
+      const chosen = await createDoc(disk, docs, sanitise(note.title), note.content, claimed);
       const tab = this.newTab(chosen.name);
       session.tabs.push(tab);
       session.floatNamed.push(chosen.name);
@@ -466,18 +588,36 @@ export class Library {
   }
 
   private async pass(): Promise<void> {
-    const known: Record<NoteName, FileStamp> = {};
+    const known: KnownFiles = {};
     for (const doc of this.docs.values()) known[doc.name] = doc.stamp;
-    const entries = await this.disk!.scan(known);
+    let entries: DiskEntry[];
+    try {
+      entries = await this.disk!.scan(known);
+    } catch (err) {
+      this.markFailed([...this.docs.values()].filter(isDirty));
+      throw err;
+    }
     const onDisk = new Map(entries.map(entry => [entry.name, entry]));
+    this.taken = takenNames(entries);
 
     const missing: NoteDoc[] = [];
     for (const doc of [...this.docs.values()]) {
       const entry = onDisk.get(doc.name);
+      if (entry?.skipped) {
+        // The file is still there but is not a note any more, so it is neither dropped nor overwritten.
+        // Unsaved text moves to a file of its own; a saved note waits for the file to be readable again.
+        if (isDirty(doc)) await this.attempt(() => this.moveAside(doc), doc);
+        else if (!this.unreadable.has(doc)) {
+          this.unreadable.add(doc);
+          this.emit({ type: 'unreadable', title: titleOf(doc.content, doc.name) });
+        }
+        continue;
+      }
+      this.unreadable.delete(doc);
       // An unchanged stamp means the scan skipped the read: the file still holds what we last saw.
       const disk = entry ? { content: entry.content ?? doc.base, stamp: entry.stamp } : null;
       if (decide({ base: doc.base, local: doc.content, disk: disk?.content ?? null }) === 'drop') missing.push(doc);
-      else await this.attempt(() => this.reconcile(doc, disk));
+      else await this.attempt(() => this.reconcile(doc, disk), doc);
     }
 
     // From here to the last drop nothing awaits, so a keystroke cannot land on a note between the check and its removal.
@@ -504,20 +644,47 @@ export class Library {
       }
     }
 
-    for (const doc of missing.filter(isDirty)) await this.attempt(() => this.reconcile(doc, null));
+    for (const doc of missing.filter(isDirty)) await this.attempt(() => this.reconcile(doc, null), doc);
     if (this.session.tabs.length === 0) {
       structural = true;
       await this.ensureTab();
     }
     if (structural) this.changed();
+    if (this.renameRefused) {
+      this.renameRefused = false;
+      await this.followTitles();
+    }
   }
 
-  private async attempt(task: () => Promise<void>): Promise<void> {
+  /** Gives the note a file of its own, because the one under its name is no longer a note Float can write. */
+  private async moveAside(doc: NoteDoc): Promise<void> {
+    const copy = await createDoc(this.disk!, this.docs, stemOf(doc.name), doc.content);
+    // Nothing awaits from here on, so a keystroke that landed during the write is carried over.
+    copy.content = doc.content;
+    for (const tab of this.session.tabs) if (tab.name === doc.name) tab.name = copy.name;
+    const floatNamed = this.session.floatNamed.includes(doc.name);
+    this.forget(doc.name);
+    if (floatNamed) this.session.floatNamed.push(copy.name);
+    this.changed();
+    this.emit({ type: 'conflict', title: titleOf(copy.content, copy.name) });
+  }
+
+  /** Runs one step of a sync so that its failure does not stop the rest. `doc` is the note whose text the step was saving. */
+  private async attempt(task: () => Promise<void>, doc?: NoteDoc): Promise<void> {
     try {
       await task();
+      // A note can also come clean without a write, when the file turns out to hold the same text.
+      if (doc && !isDirty(doc) && this.failed.delete(doc)) this.changed();
     } catch (err) {
       console.error('Could not sync a note, will retry on the next sync:', err);
+      if (doc) this.markFailed([doc]);
     }
+  }
+
+  private markFailed(docs: NoteDoc[]): void {
+    const before = this.failed.size;
+    for (const doc of docs) this.failed.add(doc);
+    if (this.failed.size !== before) this.changed();
   }
 
   /** Applies the decision table to one note, given what its file holds now (null when the file is missing). */
@@ -561,6 +728,7 @@ export class Library {
     if (result.ok) {
       doc.base = local;
       doc.stamp = result.stamp;
+      this.failed.delete(doc);
       this.changed();
     } else if (depth < MAX_RECONCILE_DEPTH) {
       await this.reconcile(doc, result.disk, depth + 1);
@@ -570,7 +738,7 @@ export class Library {
   private async writeDirty(): Promise<void> {
     if (!this.loaded) return;
     for (const doc of [...this.docs.values()]) {
-      if (isDirty(doc)) await this.attempt(() => this.put(doc, doc.stamp));
+      if (isDirty(doc)) await this.attempt(() => this.put(doc, doc.stamp), doc);
     }
   }
 
@@ -580,23 +748,22 @@ export class Library {
       const doc = this.docs.get(name);
       if (!doc || isDirty(doc)) continue;
       const stem = sanitise(titleOf(doc.content, doc.name));
-      let target = doc.name;
-      for (let n = 1; ; n++) {
-        const candidate = numbered(stem, n);
+      const target = freeName(stem, candidate => {
         const holder = findDoc(this.docs, candidate);
-        if (!holder || holder === doc) {
-          target = candidate;
-          break;
-        }
-      }
+        return (!!holder && holder !== doc) || this.taken.has(candidate.toLowerCase());
+      });
       if (target === doc.name) continue;
       await this.attempt(async () => {
-        const stamp = await this.disk!.rename(doc.name, target);
+        try {
+          await this.disk!.rename(doc.name, target, doc.stamp);
+        } catch (err) {
+          this.renameRefused = true;
+          throw err;
+        }
         this.docs.delete(doc.name);
         for (const tab of this.session.tabs) if (tab.name === doc.name) tab.name = target;
         this.session.floatNamed = this.session.floatNamed.map(candidate => (candidate === doc.name ? target : candidate));
         doc.name = target;
-        doc.stamp = stamp;
         this.docs.set(target, doc);
         this.changed();
       });

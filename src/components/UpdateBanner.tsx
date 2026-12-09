@@ -14,7 +14,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({ version, progress, o
     <div className="relative shrink-0 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--accent-glow)] text-[12px] text-[var(--text-primary)] flex items-center gap-3 overflow-hidden">
       {installing && (
         <div
-          className="absolute inset-y-0 left-0 bg-[var(--accent-color)]/15 transition-[width] duration-200"
+          className="absolute inset-y-0 left-0 bg-[color-mix(in_srgb,var(--accent-color)_15%,transparent)] transition-[width] duration-200"
           style={{ width: `${Math.round(progress * 100)}%` }}
         />
       )}
@@ -30,7 +30,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({ version, progress, o
         <>
           <button
             onClick={onInstall}
-            className="relative btn-press px-2.5 py-1 rounded-md bg-[var(--accent-color)] text-white font-semibold text-[11px]"
+            className="relative btn-press px-2.5 py-1 rounded-md bg-[var(--accent-color)] text-[var(--accent-fg)] font-semibold text-[11px]"
           >
             Install and relaunch
           </button>

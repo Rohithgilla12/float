@@ -25,8 +25,11 @@ export function evaluateMathExpression(input: string): MathResult | null {
   const rawExpr = parts[parts.length - 2].trim();
   if (!rawExpr || rawExpr.length < 2) return null;
 
+  // A comma between digit groups is a thousands separator, as in the answers this function writes.
+  const expr = rawExpr.replace(/(\d),(?=\d{3}(?!\d))/g, '$1');
+
   // Handle "X% of Y" pattern
-  const percentOfMatch = rawExpr.match(/^([\d.]+)\s*%\s+of\s+([\d.]+)$/i);
+  const percentOfMatch = expr.match(/^([\d.]+)\s*%\s+of\s+([\d.]+)$/i);
   if (percentOfMatch) {
     const pct = parseFloat(percentOfMatch[1]);
     const val = parseFloat(percentOfMatch[2]);
@@ -41,22 +44,26 @@ export function evaluateMathExpression(input: string): MathResult | null {
   }
 
   // Handle currency / dollar signs: "$150 + $30" -> "150 + 30"
-  let sanitized = rawExpr.replace(/\$/g, '').trim();
+  let sanitized = expr.replace(/\$/g, '').trim();
 
-  // Handle powers: e.g. 2^10 -> Math.pow(2, 10)
-  sanitized = sanitized.replace(/(\d+(?:\.\d+)?)\s*\^\s*(\d+(?:\.\d+)?)/g, 'Math.pow($1, $2)');
+  // JavaScript would read 010 as octal.
+  sanitized = sanitized.replace(/(^|[^\d.])0+(?=\d)/g, '$1');
+
+  // Handle powers: e.g. 2^10 -> (2**10)
+  sanitized = sanitized.replace(/(\d+(?:\.\d+)?)\s*\^\s*(\d+(?:\.\d+)?)/g, '($1**$2)');
 
   // Handle sqrt(X)
   sanitized = sanitized.replace(/sqrt\s*\(\s*([^)]+)\s*\)/gi, 'Math.sqrt($1)');
 
-  // Whitelist only safe arithmetic characters: digits, operators (+, -, *, /, %, parentheses, decimal, Math.pow, Math.sqrt)
-  const isSafe = /^[\d\s\+\-\*\/\%\(\)\.,Mathpowsqrt]+$/.test(sanitized);
+  // Only digits, arithmetic operators, parentheses and Math.sqrt may reach the evaluator. A comma
+  // is left out on purpose: JavaScript would treat it as an operator and return the last operand.
+  const isSafe = /^[\d\s+\-*/%().]+$/.test(sanitized.replace(/Math\.sqrt/g, ''));
   if (!isSafe) return null;
 
   try {
     // Safely evaluate using Function with strict bounds
     // eslint-disable-next-line no-new-func
-    const evalFn = new Function(`return (${sanitized});`);
+    const evalFn = new Function(`'use strict'; return (${sanitized});`);
     const val = evalFn();
 
     if (typeof val === 'number' && !isNaN(val) && isFinite(val)) {
@@ -74,9 +81,9 @@ export function evaluateMathExpression(input: string): MathResult | null {
 }
 
 function formatNumber(num: number): string {
-  // Check if it's an integer
   if (Number.isInteger(num)) {
-    return num.toLocaleString();
+    // Always en-US, so the separators are the ones the evaluator reads back.
+    return num.toLocaleString('en-US');
   }
   // Otherwise format with up to 4 decimal places, stripping trailing zeros
   const fixed = num.toFixed(4);

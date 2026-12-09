@@ -6,7 +6,7 @@
 macOS (Tauri v2 native desktop binary + Web preview)
 
 ## Stack
-Tauri v2 (Rust) + React 18 + TypeScript + Tailwind CSS + Lucide Icons + Web Audio API
+Tauri v2 (Rust) + React 18 + CodeMirror 6 + TypeScript + Tailwind CSS + Lucide Icons + Web Audio API
 
 ## Users
 Power users, software engineers, designers, researchers, and knowledge workers who want instantaneous, low-friction desktop notes floating on top of their workspaces, accessible via a muscle-memory global shortcut.
@@ -26,10 +26,10 @@ Unlike full-blown workspace apps (Notion, Obsidian) or primitive sticky notes (m
 
 ## Capabilities and Constraints
 - **Floating & Pinning**: Borderless glass window, toggleable "Always on Top" (pinned state), draggable top handle (`data-tauri-drag-region`), visible across all desktop workspaces.
-- **Instant Slash Commands**: Triggered by typing `/` on an empty line or space; interactive fuzzy-filterable command menu (`/todo`, `/h1`, `/h2`, `/bullet`, `/code`, `/callout`, `/divider`, `/quote`, `/timestamp`).
-- **Rich Markdown Engine**: Headings, clickable task checkboxes (`[ ]` / `[x]`), inline code syntax, blockquotes, keyboard formatting shortcuts (`⌘B`, `⌘I`, `⌘K`).
+- **Instant Slash Commands**: Triggered by typing `/` on an empty line or space; a command menu ranked by name prefix, then name substring, then description (`/todo`, `/h1`..`/h3`, `/bullet`, `/code`, `/callout`, `/divider`, `/quote`, `/timestamp` for the current time, `/calc`, `/table`).
+- **Rich Markdown Engine**: Headings, clickable task checkboxes (`[ ]` / `[x]`, or `⌘↵` on the line), inline code syntax, blockquotes, keyboard formatting shortcuts (`⌘B`, `⌘I`).
 - **Action Command Palette**: `⌘K` command palette for copying markdown, pin toggle, theme switching, export, and settings.
-- **Settings & Shortcuts Customization**: `⌘,` settings modal to manage disk storage folder, shortcuts, license, and appearance.
+- **Settings**: `⌘,` settings modal for the notes folder, a shortcut reference, the licence, and appearance.
 - **Multi-Tab Note Switcher**: Quick switching between multiple scratchpad notes (`⌘1..9`, `⌘[` / `⌘]`, or header tabs).
 - **Zero-Latency Keyboard Ergonomics**: 0ms opening delay; instant keystroke-to-screen feedback.
 

@@ -1,87 +1,15 @@
-# 💰 Monetization Strategy & Apple Signing Guide
+# Pro Licences, Signing & Releases
 
-## 1. The $4.99 One-Time License Strategy
+## 1. Float Pro via Dodo Payments
 
-### Why $4.99 is the Perfect Price Point
+Float is free and MIT licensed. The signed `.dmg` is free to download. Float Pro is a $4.99 one-time unlock sold through Dodo Payments, with licence keys enabled on the product.
 
-| Dimension | $4.99 One-Time Lifetime License (Recommended) | $4/Month Subscription | Free with Donation |
-| :--- | :--- | :--- | :--- |
-| **Buyer Friction** | **Zero / Impulse Buy** (Under $5 requires no thought) | High (Users cancel or refuse recurring charges for utility apps) | Very high (Less than 0.5% donate) |
-| **User Goodwill** | **Extremely High** ("Fair pricing, no SaaS greed") | Low / Fatigue ("Another subscription for notes?!") | Moderate |
-| **Cashflow** | **Instant upfront revenue** to fund development & Apple dev fees | Slow trickle with high churn | Negligible |
-| **Market Precedent** | **Maccy ($9.99)**, **Shottr ($10)**, **Boop (Free + $4.99 Mac App Store)** | Routine failure for single-purpose utilities | Unsustainable |
+- The checkout link is `DODO_CHECKOUT_URL` in [`src/utils/license.ts`](src/utils/license.ts). Do not replace it with a placeholder.
+- The same file activates a key against Dodo's public licence API (`live.dodopayments.com`) and caches the result in `localStorage`, so notes work offline.
 
 ---
 
-### The Open Source + Commercial Distribution Playbook (The "Maccy / Shottr" Model)
-
-You asked: **"Can we open source the repo AND sell it for $4.99?"**
-
-**YES! In fact, this is the most successful playbook in the macOS developer community.**
-
-#### How It Works:
-1. **GitHub Repository is Open Source (MIT License)**:
-   - Builds developer trust and community momentum.
-   - Developers star, audit, submit PRs, and report bugs.
-   - Showcases your engineering craft to hiring managers, users, and the tech community on Twitter/X.
-2. **Pre-Built, Signed & Notarized `.dmg` is Sold for $4.99**:
-   - 98% of users do not have Node, Rust, Xcode, and Tauri installed, nor do they want to compile from source.
-   - macOS Gatekeeper automatically blocks unsigned community builds with scary warnings (*"App cannot be opened because Apple cannot verify..."*).
-   - Users happily pay $4.99 for a one-click signed `.dmg` that auto-updates cleanly.
-
-#### Best Merchant Platforms to Sell For $4.99:
-1. **Dodo Payments** *(Configured & Built-in)*:
-   - Modern, developer-first Merchant of Record (MoR) with global tax & VAT compliance.
-   - Built-in **License Keys** engine: automatically generates cryptographic license keys on checkout and delivers them to buyers via email.
-   - **Public Client API**: desktop apps can call `https://live.dodopayments.com/licenses/activate` directly without leaking secret API tokens.
-   - Low transaction fees, instant checkout links, and clean dashboard.
-2. **Gumroad / Lemon Squeezy**:
-   - Alternative options, but Dodo Payments provides the fastest license validation and native developer API.
-3. **Mac App Store**:
-   - High discovery, but Apple takes 15% (Small Business Program) and requires sandboxing compliance.
-
----
-
-## 2. Dodo Payments Setup & Integration Guide
-
-FloatNotes includes a complete, out-of-the-box integration with Dodo Payments in [`src/utils/license.ts`](file:///Users/rohithgilla/github.com/float-notes/src/utils/license.ts) and [`src/components/LicenseModal.tsx`](file:///Users/rohithgilla/github.com/float-notes/src/components/LicenseModal.tsx).
-
-### Step 1: Create Product in Dodo Payments
-1. Log in to your [Dodo Payments Dashboard](https://app.dodopayments.com).
-2. Go to **Products &rarr; Add Product**.
-3. Fill in:
-   - **Name**: `FloatNotes Pro Lifetime`
-   - **Type**: One-Time Payment
-   - **Price**: `$4.99 USD`
-   - **Description**: `Lifetime license for FloatNotes on macOS with Apple notarized binaries and automatic updates.`
-4. Under **License Keys**:
-   - Toggle **Enable License Keys** to `ON`.
-   - Set **Max Activations per Key**: `3` (allows users to activate on their MacBook and desktop iMac).
-5. Copy your **Checkout Link** (e.g., `https://checkout.dodopayments.com/buy/pdt_yourproductid`).
-
-### Step 2: Configure Checkout Link in FloatNotes
-In [`src/utils/license.ts`](file:///Users/rohithgilla/github.com/float-notes/src/utils/license.ts):
-```ts
-export const DODO_CHECKOUT_URL = 'https://checkout.dodopayments.com/buy/pdt_yourproductid';
-```
-
-### Step 3: How License Verification Works
-When a customer buys on Dodo Payments:
-1. Dodo automatically generates a license key (e.g. `LK-9B8A-77C1-...`) and emails it to the customer.
-2. Customer clicks **PRO** in the header or **⌘K &rarr; Enter License Key...** in FloatNotes.
-3. The app sends a `POST` request to `https://live.dodopayments.com/licenses/activate`:
-   ```json
-   {
-     "license_key": "LK-9B8A-77C1-...",
-     "name": "macOS FloatNotes Device"
-   }
-   ```
-4. Dodo responds with confirmation and an `instance_id`.
-5. The license is cached in `localStorage` with offline resilience so users can take notes without internet.
-
----
-
-## 2. Apple Code Signing & Notarization Architecture
+## 2. Apple Code Signing & Notarization
 
 To distribute a native macOS app outside the App Store without Gatekeeper warnings, Apple requires two steps:
 1. **Code Signing**: Signing your `.app` with an Apple **Developer ID Application** certificate.
@@ -118,8 +46,9 @@ To distribute a native macOS app outside the App Store without Gatekeeper warnin
 
 ### Local Production Build & Sign (macOS)
 
-Set environment variables in your local terminal:
+For an unsigned local build, run `npm run tauri build -- --no-sign`. A signed build needs the updater key as well as the Apple variables:
 ```bash
+export TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/float-updater.key"
 export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (ABC1234XYZ)"
 export APPLE_ID="your-apple-id@email.com"
 export APPLE_PASSWORD="abcd-efgh-ijkl-mnop"
@@ -131,9 +60,8 @@ Tauri v2 will automatically:
 1. Compile your optimized release binary.
 2. Sign the `.app` using `src-tauri/entitlements.plist` with Hardened Runtime enabled.
 3. Package it into a `.dmg`.
-4. Upload to Apple's `notarytool`, wait for approval, and staple the ticket!
-
-The resulting `.dmg` in `src-tauri/target/release/bundle/dmg/` can be uploaded directly to **Lemon Squeezy** or **Gumroad** for customers!
+4. Upload to Apple's `notarytool`, wait for approval, and staple the ticket.
+5. Sign the updater archive with `TAURI_SIGNING_PRIVATE_KEY`.
 
 ---
 
@@ -154,13 +82,10 @@ To enable 1-click releases:
    - `APPLE_ID`: `your-email@example.com`
    - `APPLE_PASSWORD`: `abcd-efgh-ijkl-mnop`
    - `APPLE_TEAM_ID`: `ABC1234XYZ`
+   - `TAURI_SIGNING_PRIVATE_KEY`: *(contents of `~/.tauri/float-updater.key`)*
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: leave unset, because the key has no password.
 
-Whenever you push a tag (`just release patch` does this for you):
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-GitHub Actions will automatically build, sign with Apple Developer ID, notarize with Apple, and generate a downloadable `.dmg` release!
+Release with `just release patch`, never with a hand-made tag. It bumps every manifest, so the tag matches the app version, and the release workflow fails when they differ.
 
 ---
 

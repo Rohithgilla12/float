@@ -3,11 +3,66 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { LandingPage } from './components/LandingPage';
 import { BlogIndex } from './components/BlogIndex';
-import { BlogPostView } from './components/BlogPostView';
+import { BlogPostNotFound, BlogPostView } from './components/BlogPostView';
 import { LegalPage } from './components/LegalPage';
-import { BLOG_POSTS } from './data/blogPosts';
+import {
+  BLOG_HEAD,
+  BLOG_PATH,
+  BLOG_POSTS,
+  HOME_HEAD,
+  LEGAL_HEAD,
+  POST_NOT_FOUND_HEAD,
+  PageHead,
+  postHead,
+  postPath,
+} from './data/blogPosts';
 import { loadAnalytics } from './utils/analytics';
+import './fonts.css';
 import './index.css';
+
+type Route = 'home' | 'blog' | 'post' | 'legal';
+
+const findPost = (slug: string) => BLOG_POSTS.find(p => p.slug === slug);
+
+function headFor(route: Route, slug: string): PageHead {
+  if (route === 'blog') return BLOG_HEAD;
+  if (route === 'legal') return LEGAL_HEAD;
+  if (route === 'post') {
+    const post = findPost(slug);
+    return post ? postHead(post) : POST_NOT_FOUND_HEAD;
+  }
+  return HOME_HEAD;
+}
+
+function setHeadTag(selector: string, create: () => HTMLElement, attr: string, value: string | null) {
+  const el = document.head.querySelector(selector);
+  if (value === null) {
+    el?.remove();
+    return;
+  }
+  (el ?? document.head.appendChild(create())).setAttribute(attr, value);
+}
+
+const createMeta = (name: string) => () => Object.assign(document.createElement('meta'), { name });
+
+function applyHead(head: PageHead) {
+  document.title = head.title;
+  setHeadTag('meta[name="description"]', createMeta('description'), 'content', head.description);
+  setHeadTag('meta[name="robots"]', createMeta('robots'), 'content', 'noindex' in head ? 'noindex' : null);
+  setHeadTag(
+    'link[rel="canonical"]',
+    () => Object.assign(document.createElement('link'), { rel: 'canonical' }),
+    'href',
+    'canonical' in head ? head.canonical : null
+  );
+}
+
+const followLink = (navigate: () => void) => (e: React.MouseEvent) => {
+  if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+    e.preventDefault();
+    navigate();
+  }
+};
 
 const getInitialRouteState = () => {
   if (typeof window === 'undefined') {
@@ -46,7 +101,7 @@ const Root: React.FC = () => {
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const initial = getInitialRouteState();
   const [fullscreenApp, setFullscreenApp] = useState(initial.fullscreen);
-  const [currentRoute, setCurrentRoute] = useState<'home' | 'blog' | 'post' | 'legal'>(initial.route);
+  const [currentRoute, setCurrentRoute] = useState<Route>(initial.route);
   const [activeSlug, setActiveSlug] = useState<string>(initial.slug);
 
   const syncRouteFromUrl = () => {
@@ -61,6 +116,10 @@ const Root: React.FC = () => {
     window.addEventListener('popstate', syncRouteFromUrl);
     return () => window.removeEventListener('popstate', syncRouteFromUrl);
   }, []);
+
+  useEffect(() => {
+    if (!isTauri) applyHead(headFor(currentRoute, activeSlug));
+  }, [isTauri, currentRoute, activeSlug]);
 
   // Inside Tauri Desktop Window, ALWAYS render the native floating App
   if (isTauri) {
@@ -80,28 +139,33 @@ const Root: React.FC = () => {
   };
 
   const navigateToBlog = () => {
-    window.history.pushState({}, '', '/blog');
+    window.history.pushState({}, '', BLOG_PATH);
     setCurrentRoute('blog');
   };
 
   const navigateToPost = (slug: string) => {
-    window.history.pushState({}, '', `/blog/${slug}`);
+    window.history.pushState({}, '', postPath(slug));
     setActiveSlug(slug);
     setCurrentRoute('post');
   };
 
-  // Fullscreen interactive app mode
+  // The back link gets its own strip so it never sits over the app's header buttons.
   if (fullscreenApp) {
     return (
-      <div className="relative w-screen h-screen bg-[#0C0D0E]">
-        <button
-          onClick={navigateToHome}
-          className="fixed top-3 right-3 z-50 px-3 py-1.5 rounded-xl bg-black/80 hover:bg-black text-white/80 hover:text-white border border-white/20 text-xs font-mono backdrop-blur-md transition-all shadow-2xl flex items-center gap-1.5 cursor-pointer"
-        >
-          <span>&larr;</span>
-          <span>Landing Page</span>
-        </button>
-        <App />
+      <div className="w-screen h-screen flex flex-col bg-[#0C0D0E]">
+        <nav className="h-9 shrink-0 flex items-center px-3">
+          <a
+            href="/"
+            onClick={followLink(navigateToHome)}
+            className="inline-flex items-center gap-1.5 text-xs font-mono text-white/60 hover:text-white transition-colors"
+          >
+            <span aria-hidden>&larr;</span>
+            <span>Back to the site</span>
+          </a>
+        </nav>
+        <div className="flex-1 min-h-0">
+          <App />
+        </div>
       </div>
     );
   }
@@ -112,7 +176,8 @@ const Root: React.FC = () => {
 
   // Blog Post View
   if (currentRoute === 'post') {
-    const post = BLOG_POSTS.find(p => p.slug === activeSlug) || BLOG_POSTS[0];
+    const post = findPost(activeSlug);
+    if (!post) return <BlogPostNotFound onBackToBlog={navigateToBlog} />;
     return (
       <BlogPostView
         post={post}

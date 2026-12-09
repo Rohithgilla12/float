@@ -14,6 +14,7 @@ interface WindowHeaderProps {
   onMinimizeWindow?: () => void;
   isPro?: boolean;
   onOpenLicense?: () => void;
+  onShowAllTabs: () => void;
 }
 
 const MAX_VISIBLE_TABS = 4;
@@ -30,6 +31,7 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
   onMinimizeWindow,
   isPro,
   onOpenLicense,
+  onShowAllTabs,
 }) => {
   // Only a few tabs fit. When the active one is further along, it takes the last visible slot.
   const visibleTabs = notes.slice(0, MAX_VISIBLE_TABS).map((note, index) => ({ note, index }));
@@ -37,6 +39,7 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
   if (activeIndex >= MAX_VISIBLE_TABS) {
     visibleTabs[MAX_VISIBLE_TABS - 1] = { note: notes[activeIndex], index: activeIndex };
   }
+  const hiddenCount = notes.length - visibleTabs.length;
 
   return (
     <div
@@ -54,10 +57,8 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
           title="Minimize (⌘M)"
           className="mac-dot bg-[#FFBD2E] border border-[#DEA123]/50 hover:opacity-80 active:opacity-60 cursor-pointer"
         />
-        <button
-          title="Float Mode"
-          className="mac-dot bg-[#27C93F] border border-[#1AAB29]/50 hover:opacity-80 active:opacity-60 cursor-pointer"
-        />
+        {/* Greyed like macOS greys zoom on a window that cannot zoom. */}
+        <span aria-hidden data-tauri-drag-region className="mac-dot bg-[var(--bg-surface-active)] border border-[var(--border-subtle)]" />
       </div>
 
       <div data-tauri-drag-region className="header-fade flex-1 min-w-0 flex justify-center">
@@ -79,6 +80,16 @@ export const WindowHeader: React.FC<WindowHeaderProps> = ({
               </button>
             );
           })}
+
+          {hiddenCount > 0 && (
+            <button
+              onClick={onShowAllTabs}
+              title={`${hiddenCount} more open ${hiddenCount === 1 ? 'tab' : 'tabs'} (⌘K)`}
+              className="shrink-0 px-1.5 py-1 rounded-md font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors btn-press"
+            >
+              +{hiddenCount}
+            </button>
+          )}
 
           <button
             onClick={onCreateNote}

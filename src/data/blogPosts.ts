@@ -1,9 +1,59 @@
+export const SITE_URL = 'https://float.gilla.fun';
+
+// Pages serves each prerendered page from a folder, so these slash-ended paths answer 200 and the bare ones redirect.
+export const BLOG_PATH = '/blog/';
+export const LEGAL_PATH = '/legal/';
+export const postPath = (slug: string) => `/blog/${slug}/`;
+
+export type PageHead =
+  | { title: string; description: string; canonical: string }
+  | { title: string; description: string; noindex: true };
+
+export const HOME_HEAD: PageHead = {
+  title: 'Float — The Floating Desktop Scratchpad for macOS',
+  description: 'A floating desktop scratchpad for macOS. Summon with ⌥Space, pin above full-screen apps, write in live WYSIWYG markdown, and trigger slash commands.',
+  canonical: `${SITE_URL}/`,
+};
+
+export const BLOG_HEAD: PageHead = {
+  title: 'Float Blog — macOS Productivity, Scratchpad Comparisons & Guides',
+  description: 'Explore in-depth guides, macOS window management comparisons, and frictionless markdown scratchpad workflows for power users.',
+  canonical: `${SITE_URL}${BLOG_PATH}`,
+};
+
+export const LEGAL_HEAD: PageHead = {
+  title: 'Float — Privacy, Terms & Refunds',
+  description: 'How Float handles your data (it stays on your Mac), the licence terms, and the 14-day refund policy.',
+  canonical: `${SITE_URL}${LEGAL_PATH}`,
+};
+
+export const POST_NOT_FOUND_HEAD: PageHead = {
+  title: 'Article not found | Float',
+  description: 'This article does not exist. See all Float articles on the blog.',
+  noindex: true,
+};
+
+export const postHead = (post: BlogPost): PageHead => ({
+  title: `${post.metaTitle} | Float`,
+  description: post.description,
+  canonical: `${SITE_URL}${postPath(post.slug)}`,
+});
+
+export const formatPostDate = (isoDate: string) =>
+  new Date(`${isoDate}T00:00:00Z`).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+
 export interface BlogPost {
   slug: string;
   title: string;
   metaTitle: string;
   description: string;
-  date: string;
+  published: string;
+  updated: string;
   readTime: string;
   category: 'Comparisons' | 'Guides' | 'Workflows';
   targetKeyword: string;
@@ -22,7 +72,8 @@ export const BLOG_POSTS: BlogPost[] = [
     title: 'The Best Floating Notes Apps for macOS in 2026 (and Why Stickies Falls Short)',
     metaTitle: '5 Floating Notes Apps for Mac Compared (2026)',
     description: 'Float, Apple Stickies, Raycast Notes, Tot, and SideNotes compared: which ones stay over full-screen apps, where your notes are stored, and what each costs.',
-    date: 'Oct 31, 2026',
+    published: '2026-10-31',
+    updated: '2026-12-08',
     readTime: '6 min read',
     category: 'Comparisons',
     targetKeyword: 'best floating notes app mac',
@@ -61,10 +112,10 @@ Checked in November 2026. If something here is out of date, [open an issue](http
 
 - **Global hotkey:** \`⌥Space\` shows or hides Float from any app.
 - **Stays over full-screen apps:** Float is pinned by default. It raises its window to the macOS status window level and joins every Space, so it stays over full-screen Figma, VS Code, or a video call. \`⌥P\` turns the pin off and on.
-- **Notes as Markdown files:** each open note is saved as a \`.md\` file in \`~/Documents/Float\`. Float Pro lets you choose another folder, such as one inside an Obsidian vault.
+- **Notes as Markdown files:** each note is a \`.md\` file in \`~/Documents/Float\`. Edit a file in Obsidian or VS Code and the change shows up in Float. Float Pro lets you choose another folder, such as one inside an Obsidian vault.
 - **Slash commands:** type \`/\` for to-dos, headings, code blocks, callouts, tables, a timestamp, or a quick calculation.
 
-**Limits worth knowing:** the free version keeps 3 note tabs. Float writes the files but doesn't read them back, so edits made in another app won't appear in Float. Closing a tab deletes that note's file.
+**Limits worth knowing:** the free version keeps 3 tabs open at a time, and choosing another notes folder needs Pro. Closing a tab keeps the note's file.
 
 *Verdict:* a good fit if you're keyboard-first, spend your day in full-screen apps, and want notes as plain files.
 
@@ -138,7 +189,8 @@ SideNotes, by Apptorium, keeps notes in a panel that slides out from the edge of
     title: 'How to Keep Sticky Notes Always on Top Over Full-Screen Apps on Mac',
     metaTitle: 'How to Keep Sticky Notes Always on Top in macOS (Full Screen Guide)',
     description: 'Why Stickies\' "Float on Top" disappears when an app goes full screen on macOS, what an app has to do to stay visible, and how to pin a note over full-screen apps and video calls.',
-    date: 'Oct 31, 2026',
+    published: '2026-10-31',
+    updated: '2026-12-08',
     readTime: '5 min read',
     category: 'Guides',
     targetKeyword: 'always on top notes mac',
@@ -192,7 +244,7 @@ A plain "always on top" setting, like Tauri's \`set_always_on_top\`, only covers
 **[Float](https://float.gilla.fun)** does all of this for you:
 
 1. **Open Float from anywhere:** press \`⌥ Space\` (Option + Space).
-2. **Check the pin:** Float starts pinned, and the button in the top-right corner reads **PINNED**. Click it or press \`⌥P\` to switch between pinned and unpinned.
+2. **Check the pin:** Float starts pinned, and the pin icon in the top-right corner is filled. Click it or press \`⌥P\` to switch between pinned and unpinned.
 3. **Go full screen:** make Xcode or VS Code full screen, or start a Zoom screen share.
 4. **Float stays put:** it sits over your editor, so you can check meeting notes, copy a terminal command, or tick off a to-do without leaving the app.
 
@@ -224,7 +276,8 @@ You don't have to put up with notes hiding behind full-screen apps. An app that 
     title: 'A Quick-Capture Scratchpad for Obsidian on macOS',
     metaTitle: 'Obsidian Quick Capture on Mac: A Floating Markdown Scratchpad',
     description: 'Jot things down without opening Obsidian, and have them land in your vault as Markdown files. How to set up Float as a quick-capture scratchpad for Obsidian.',
-    date: 'Oct 31, 2026',
+    published: '2026-10-31',
+    updated: '2026-12-08',
     readTime: '4 min read',
     category: 'Workflows',
     targetKeyword: 'obsidian quick capture mac',
@@ -247,12 +300,12 @@ Here's how to set up a **keyboard-first scratchpad** whose notes land in Obsidia
 
 ### How It Works
 
-**Float** saves each open note as a Markdown file in a folder on your Mac. Obsidian watches the folders in your vault, so when that folder is in your vault, Float's notes show up in Obsidian's file list, search, and graph without any sync step.
+**Float** saves each note as a Markdown file in a folder on your Mac, as you type. Obsidian watches the folders in your vault, so when that folder is in your vault, Float's notes show up in Obsidian's file list, search, and graph without any sync step.
 
 Two things to know before you set it up:
 
-- **Float writes the files; it doesn't read them back.** If you edit a note in Obsidian while it's still open in Float, Float overwrites your edit the next time you type in that tab.
-- **Closing a tab in Float deletes its file.** Treat the folder as an inbox: move a note out of it in Obsidian when you want to keep it.
+- **Edits go both ways.** Change a note in Obsidian and the change shows up in Float. If the same note changes in both apps at once, Float keeps both versions instead of overwriting one.
+- **Closing a tab in Float keeps its file.** Treat the folder as an inbox: move a note out of it in Obsidian when you want to file it somewhere permanent.
 
 ---
 
@@ -262,8 +315,9 @@ Choosing the notes folder is a Float Pro feature.
 
 1. In your Obsidian vault, create a folder for Float, such as \`00 Inbox\`.
 2. In Float, press \`⌘,\` to open Settings and go to **Storage & Files**.
-3. Under **Notes Folder Location**, click **Change** and pick that folder.
-4. Make sure **Auto-Save Markdown Files** is on.
+3. Under **Notes Folder**, click **Change** and pick that folder.
+
+Notes already in the old folder stay where they are.
 
 ### Option B: Open Float's Folder as Its Own Vault (Free)
 
@@ -275,7 +329,7 @@ On the free version, Float saves to \`~/Documents/Float\`. In Obsidian, choose *
 
 - Press \`⌥Space\` while you're reading or in a call.
 - Type \`/\` for a to-do list, a code block, or a heading.
-- Press \`⌥Space\` to hide Float again, or \`Esc\` twice if you're still typing.
+- Press \`⌥Space\` or \`Esc\` to hide Float again.
 - Later, in Obsidian, the notes are already there to search, link, and move into your permanent folders.
 
 ---

@@ -24,34 +24,44 @@ export function saveStoredSettings(settings: StorageSettings): void {
 
 export const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
-export async function initStorageDirectory(): Promise<string> {
-  const current = getStoredSettings();
-  if (isTauri) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const defaultDir = await invoke<string>('get_default_notes_dir');
-      if (current.notesDir === DEFAULT_NOTES_DIR) {
-        saveStoredSettings({ notesDir: defaultDir });
-        return defaultDir;
-      }
-      return current.notesDir;
-    } catch (e) {
-      console.warn('Could not initialize Tauri storage directory:', e);
-    }
-  }
-  return current.notesDir;
+export interface StorageDirectory {
+  dir: string;
+  /** Why the default folder could not be created: its path and the system's message. null when nothing went wrong. */
+  error: string | null;
 }
 
-export async function pickStorageFolder(): Promise<string | null> {
-  if (!isTauri) return null;
+/**
+ * Works out the folder to use, creating the default one when it is the one in use. In the app the
+ * folder comes back as an absolute path even when it could not be created, so a later try can succeed.
+ */
+export async function resolveStorageDirectory(): Promise<StorageDirectory> {
+  const current = getStoredSettings();
+  if (!isTauri) return { dir: current.notesDir, error: null };
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    const chosen = await invoke<string | null>('pick_folder', { defaultPath: null });
-    return chosen;
+    const usesDefault = current.notesDir === DEFAULT_NOTES_DIR;
+    // Naming the folder in use lets the command create the default one only when it is that folder.
+    const fallback = await invoke<{ path: string; error: string | null }>('get_default_notes_dir', {
+      stored: usesDefault ? null : current.notesDir,
+    });
+    if (!usesDefault) return { dir: current.notesDir, error: fallback.error };
+    saveStoredSettings({ notesDir: fallback.path });
+    return { dir: fallback.path, error: fallback.error };
   } catch (e) {
-    console.error('Failed to pick folder:', e);
-    return null;
+    console.warn('Could not initialize Tauri storage directory:', e);
+    return { dir: current.notesDir, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+export async function initStorageDirectory(): Promise<string> {
+  return (await resolveStorageDirectory()).dir;
+}
+
+/** Resolves null when the user cancels. Rejects when the chooser itself could not be shown. */
+export async function pickStorageFolder(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string | null>('pick_folder');
 }
 
 export async function revealStorageInFinder(dir: string): Promise<void> {
