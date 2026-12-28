@@ -47,7 +47,8 @@ jobs:
           SHA256: ${{ steps.dmg.outputs.sha256 }}
         run: |
           sed -i -E "s/^  version \".*\"/  version \"$VERSION\"/; s/^  sha256 \".*\"/  sha256 \"$SHA256\"/" Casks/float.rb
-          grep -qx "  version \"$VERSION\"" Casks/float.rb && grep -qx "  sha256 \"$SHA256\"" Casks/float.rb
+          grep -qx "  version \"$VERSION\"" Casks/float.rb
+          grep -qx "  sha256 \"$SHA256\"" Casks/float.rb
           if git diff --quiet; then
             echo "The cask is already at $VERSION."
             exit 0
