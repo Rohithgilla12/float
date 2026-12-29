@@ -97,6 +97,7 @@ Release with `just release patch`, never with a hand-made tag. It bumps every ma
 | Apple ID for notarisation | gillarohith@gmail.com. App-specific password `float-notary` in 1Password and in GitHub secret `APPLE_PASSWORD`; keychain profile `float-notary` on the dev Mac (`xcrun notarytool --keychain-profile float-notary`) | Notarisation in CI and locally |
 | Updater signing keypair | `~/.tauri/float-updater.key` (private, no password) and `.key.pub` on the dev Mac; private key in GitHub secret `TAURI_SIGNING_PRIVATE_KEY`; public key in `src-tauri/tauri.conf.json` | Signing `latest.json` so installed apps trust updates |
 | Team ID and identity string | GitHub secrets `APPLE_TEAM_ID`, `APPLE_SIGNING_IDENTITY` | CI |
+| Homebrew tap deploy key (can write only to `Rohithgilla12/homebrew-tap`) | `~/.tauri/float-homebrew-tap-deploy-key` on the dev Mac; private key in GitHub secret `HOMEBREW_TAP_DEPLOY_KEY`; public key in the tap repo's deploy keys | `update-homebrew-cask.yml`, which updates the cask when a release is published |
 
 Backup: 1Password item "Float release credentials" in the Employee vault of fusang.1password.com holds the Developer-ID-only p12 and its password (identical to the GitHub secrets), both updater key files, and the identity, team, and Apple ID. Restore steps are in the item's notes. Never regenerate the updater key: installed apps only accept updates signed by it.
 

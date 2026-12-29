@@ -1,0 +1,59 @@
+name: Update Homebrew cask
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to point the cask at, such as v0.6.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: update-homebrew-cask
+
+jobs:
+  update-cask:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - name: Hash the released DMG
+        id: dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a vX.Y.Z tag."; exit 1; }
+          version="${TAG#v}"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "Float_${version}_universal.dmg" -O float.dmg
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum float.dmg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # A deploy key that can only write to the tap. GITHUB_TOKEN cannot push to another repository.
+      - name: Checkout the tap
+        uses: actions/checkout@v4
+        with:
+          repository: Rohithgilla12/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: Update the cask
+        working-directory: tap
+        env:
+          VERSION: ${{ steps.dmg.outputs.version }}
+          SHA256: ${{ steps.dmg.outputs.sha256 }}
+        run: |
+          sed -i -E "s/^  version \".*\"/  version \"$VERSION\"/; s/^  sha256 \".*\"/  sha256 \"$SHA256\"/" Casks/float.rb
+          grep -qx "  version \"$VERSION\"" Casks/float.rb
+          grep -qx "  sha256 \"$SHA256\"" Casks/float.rb
+          if git diff --quiet; then
+            echo "The cask is already at $VERSION."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: update Float cask to v$VERSION"
+          git push

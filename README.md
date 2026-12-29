@@ -9,6 +9,8 @@ Press `⌥ Space` over any app, jot it down, press `Esc`. Notes save as plain Ma
 
 **[Download for macOS](https://github.com/Rohithgilla12/float/releases/latest)** · [Website](https://float.gilla.fun) · [15s film](https://float.gilla.fun/float-intro.mp4)
 
+Or with Homebrew: `brew install --cask Rohithgilla12/tap/float`
+
 <sub>Free and MIT licensed · Universal binary, signed and notarised · macOS 11 or later</sub>
 
 <br/>
